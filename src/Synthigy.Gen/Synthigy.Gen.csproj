@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>Synthigy.Gen</RootNamespace>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>synthigy-gen</ToolCommandName>
+    <PackageId>Synthigy.Gen</PackageId>
+    <Version>0.4.0</Version>
+    <Authors>Robert Geršak</Authors>
+    <Description>Generates typed C# from .xsql files against a Synthigy engine.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/synthigy/csharp</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/synthigy/csharp</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>synthigy;codegen;xsql;dotnet-tool</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Synthigy/Synthigy.csproj" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="Synthigy.Tests" />
+    <InternalsVisibleTo Include="Synthigy.LiveTests" />
+  </ItemGroup>
+</Project>

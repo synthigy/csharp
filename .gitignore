@@ -1,0 +1,10 @@
+bin/
+obj/
+*.nupkg
+TestResults/
+.env
+.env.local
+.claude/
+CLAUDE.md
+.nuget/
+.scratch/
