@@ -235,6 +235,38 @@ namespace Synthigy.Tests
         }
 
         [Fact]
+        public void ClaimGeneratesAndReleaseIsSkipped()
+        {
+            var ir = IrJson.Replace(@"{""name"":""rename"",", @"{""name"":""grab"",""op"":""claim"",""entity"":""music_album"",""source"":""@claim grab\nmusic_album (limit 1)\n  title"",
+           ""params"":[],""result"":{""kind"":""list"",""fields"":[{""key"":""title"",""type"":""string""}]}},
+          {""name"":""free"",""op"":""release"",""entity"":""music_album"",""source"":""x""},
+          {""name"":""rename"",");
+            var (code, warnings) = Gen(ir);
+            Assert.NotNull(Compile(code));
+            Assert.Contains("GrabAsync(", code);
+            Assert.Contains(warnings, w => w.Contains("skipped @release free") && w.Contains("ReleaseAsync"));
+            Assert.DoesNotContain("Free", code);
+        }
+
+        [Fact]
+        public void PurgeReturnsRowsAndSliceReturnsAMap()
+        {
+            var ir = IrJson.Replace(@"{""name"":""rename"",", @"{""name"":""wipe"",""op"":""purge"",""entity"":""music_album"",""source"":""music_album (plays < 1)\n  title"",
+           ""params"":[],""result"":{""kind"":""list"",""fields"":[{""key"":""title"",""type"":""string""}]}},
+          {""name"":""cut"",""op"":""slice"",""entity"":""music_album"",""source"":""music_album (plays < 1)\n  tracks"",
+           ""params"":[],""result"":{""kind"":""list"",""fields"":[{""key"":""tracks"",""kind"":""relation"",""cardinality"":""many"",""fields"":[]}]}},
+          {""name"":""chores"",""batch"":true,""members"":[""wipe"",""cut""]},
+          {""name"":""rename"",");
+            var (code, _) = Gen(ir);
+            var asm = Compile(code);
+            var ns = asm.GetType("Gen.MusicAlbumNs")!;
+            Assert.Equal(typeof(Task<>).MakeGenericType(typeof(List<>).MakeGenericType(asm.GetType("Gen.MusicAlbumWipe")!)), ns.GetMethod("WipeAsync")!.ReturnType);
+            Assert.Equal(typeof(Task<Dictionary<string, bool>>), ns.GetMethod("CutAsync")!.ReturnType);
+            Assert.Null(asm.GetType("Gen.MusicAlbumCut"));
+            Assert.Equal(typeof(Dictionary<string, bool>), asm.GetType("Gen.ChoresBatch")!.GetProperty("Cut")!.PropertyType);
+        }
+
+        [Fact]
         public void MutationOpsAreSkippedWithAWarning()
         {
             var (_, warnings) = Gen();

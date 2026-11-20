@@ -9,7 +9,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>synthigy-gen</ToolCommandName>
     <PackageId>Synthigy.Gen</PackageId>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <Authors>Robert Geršak</Authors>
     <Description>Generates typed C# from .xsql files against a Synthigy engine.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

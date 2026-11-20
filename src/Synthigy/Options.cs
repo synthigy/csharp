@@ -49,7 +49,7 @@ namespace Synthigy
         /// <summary>Makes sync and stack answer the written records instead of {count}.</summary>
         public bool Returning { get; set; }
 
-        /// <summary>The verb a bare XSQL body runs as: "search" (default), "get", "slice" or "purge".</summary>
+        /// <summary>The verb a bare XSQL body runs as: "search" (default), "get", "slice", "purge" or "claim".</summary>
         public string? WireOp { get; set; }
 
         /// <summary>The root entity of an XSQL query, which a live query needs to know.</summary>

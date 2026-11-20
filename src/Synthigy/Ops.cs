@@ -23,6 +23,10 @@ namespace Synthigy
         public static Operation Get(string entity, Args? args, Selection? sel) => Read("get", entity, args, sel);
         public static Operation Slice(string entity, Args? args, Selection? sel) => Read("slice", entity, args, sel);
         public static Operation Purge(string entity, Args? args, Selection? sel) => Read("purge", entity, args, sel);
+        public static Operation Claim(string entity, Args args, Selection? sel) => Read("claim", entity, args, sel);
+
+        public static Operation Release(string entity, object data) =>
+            new Operation { ["op"] = "release", ["entity"] = entity, ["data"] = data };
 
         /// <summary>A sync of one record or many; the engine answers {count} unless returning.</summary>
         public static Operation Sync(string entity, object data, bool returning = false) => Write("sync", entity, data, returning);

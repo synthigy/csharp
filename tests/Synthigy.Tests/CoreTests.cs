@@ -26,6 +26,7 @@ namespace Synthigy.Tests
             {
                 "get" or "sync" or "stack" or "whoami" or "deploy" => "{\"count\":1}",
                 "delete" => "true",
+                "release" => "1",
                 "slice" => "{\"actors\":true}",
                 _ => "[]",
             })) };
@@ -44,6 +45,10 @@ namespace Synthigy.Tests
                 () => c.SliceAsync("movie", null, Selection.Fields("actors"), Acting),
                 () => c.DeleteAsync("movie", new { xid = "x" }, Acting),
                 () => c.PurgeAsync("movie", null, sel, Acting),
+                () => c.ClaimAsync("movie", new Args { ["_limit"] = 1 }, sel, Acting),
+                () => c.ClaimAsync<Movie>("movie", new Args { ["_limit"] = 1 }, sel, Acting),
+                () => c.RenewAsync("movie", new[] { "x" }, null, Acting),
+                () => c.ReleaseAsync("movie", new[] { "x" }, Acting),
                 () => c.SqlTemplateAsync("SELECT 1", null, Acting),
                 () => c.SqlTemplateAsync<Movie>("SELECT 1", null, Acting),
                 () => c.QueryAsync("movie\n  title", null, Acting),

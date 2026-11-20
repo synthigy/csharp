@@ -62,6 +62,23 @@ namespace Synthigy
         public async Task<JsonNode?> PurgeAsync(string entity, Args? args = null, Selection? selection = null, CallOptions? options = null, CancellationToken ct = default) =>
             (await ExecOneAsync(Ops.Purge(entity, args, selection), options, ct).ConfigureAwait(false)).Data;
 
+        /// <summary>Locks up to args["_limit"] free matching records to the caller; records it already holds match too and get a new lease.</summary>
+        public async Task<List<JsonObject>> ClaimAsync(string entity, Args args, Selection? selection = null, CallOptions? options = null, CancellationToken ct = default) =>
+            Records((await ExecOneAsync(Ops.Claim(entity, args, selection), options, ct).ConfigureAwait(false)).Data);
+
+        public async Task<List<T>> ClaimAsync<T>(string entity, Args args, Selection? selection = null, CallOptions? options = null, CancellationToken ct = default) =>
+            List<T>((await ExecOneAsync(Ops.Claim(entity, args, selection), options, ct).ConfigureAwait(false)).Data);
+
+        /// <summary>Extends the lease on held records; a record missing from the answer is no longer held.</summary>
+        public async Task<List<JsonObject>> RenewAsync(string entity, IReadOnlyCollection<string> xids, Selection? selection = null, CallOptions? options = null, CancellationToken ct = default) =>
+            xids.Count == 0
+                ? new List<JsonObject>()
+                : await ClaimAsync(entity, new Args { ["xid"] = Filter.In(xids.ToArray<object?>()), ["_limit"] = xids.Count }, selection ?? Selection.Fields("xid"), options, ct).ConfigureAwait(false);
+
+        /// <summary>Clears the caller's locks on records named by xids or a unique-key map; answers how many were released.</summary>
+        public async Task<int> ReleaseAsync(string entity, object data, CallOptions? options = null, CancellationToken ct = default) =>
+            (await ExecOneAsync(Ops.Release(entity, data), options, ct).ConfigureAwait(false)).Data is JsonValue v && v.TryGetValue<int>(out var n) ? n : 0;
+
         /// <summary>Runs an ERD-aware SQL template with positional or named params.</summary>
         public async Task<List<JsonObject>> SqlTemplateAsync(string template, object? parameters = null, CallOptions? options = null, CancellationToken ct = default) =>
             Records((await ExecOneAsync(Ops.SqlTemplate(template, parameters), options, ct).ConfigureAwait(false)).Data);

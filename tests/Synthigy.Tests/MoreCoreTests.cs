@@ -60,6 +60,37 @@ namespace Synthigy.Tests
         }
 
         [Fact]
+        public async Task ClaimRenewAndReleaseSendTheirOps()
+        {
+            var stub = new Stub().Reply(200, Stub.Ok("[{\"xid\":\"j-1\"}]")).Reply(200, Stub.Ok("[{\"xid\":\"j-1\"}]")).Reply(200, Stub.Ok("1"));
+            var c = stub.Client();
+            var rows = await c.ClaimAsync("job", new Args { ["_limit"] = 2 }, Selection.Fields("xid"));
+            Assert.Equal("j-1", rows[0]["xid"]!.GetValue<string>());
+            var claim = stub.Requests[0].Json!["operations"]![0]!;
+            Assert.Equal("claim", claim["op"]!.GetValue<string>());
+            Assert.Equal(2, claim["args"]!["_limit"]!.GetValue<int>());
+            await c.RenewAsync("job", new[] { "j-1", "j-2" });
+            var renew = stub.Requests[1].Json!["operations"]![0]!;
+            Assert.Equal("claim", renew["op"]!.GetValue<string>());
+            Assert.Equal(2, renew["args"]!["xid"]!["_in"]!.AsArray().Count);
+            Assert.Equal(2, renew["args"]!["_limit"]!.GetValue<int>());
+            Assert.True(renew["selections"]!.AsObject().ContainsKey("xid"));
+            Assert.Empty(await c.RenewAsync("job", new string[0]));
+            Assert.Equal(1, await c.ReleaseAsync("job", new[] { "j-1" }));
+            var release = stub.Requests[2].Json!["operations"]![0]!;
+            Assert.Equal("release", release["op"]!.GetValue<string>());
+            Assert.Equal(3, stub.Requests.Count);
+        }
+
+        [Fact]
+        public async Task ReleaseOfAnotherHoldersRowIsRecordLocked()
+        {
+            var stub = new Stub().Reply(200, "{\"results\":[{\"ok\":false,\"error\":{\"code\":\"RECORD_LOCKED\",\"message\":\"held\"}}]}");
+            var e = await Assert.ThrowsAsync<SynthigyException>(() => stub.Client().ReleaseAsync("job", new[] { "j-1" }));
+            Assert.Equal("RECORD_LOCKED", e.Code);
+        }
+
+        [Fact]
         public async Task DeleteAnswersFalseWhenTheEngineSaysSo()
         {
             var stub = new Stub().Reply(200, Stub.Ok("false"));

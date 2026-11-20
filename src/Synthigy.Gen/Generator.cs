@@ -14,8 +14,9 @@ namespace Synthigy.Gen
     /// <summary>Turns the op IR and schema snapshots into one C# file: entity types, op result types, namespaces and the Api surface.</summary>
     internal sealed class Generator
     {
-        static readonly HashSet<string> MutateVerbs = new HashSet<string> { "sync", "stack", "delete" };
+        static readonly HashSet<string> MutateVerbs = new HashSet<string> { "sync", "stack", "delete", "release" };
         static readonly HashSet<string> Reserved = new HashSet<string> { "Link", "Api" };
+        const string SliceType = "Dictionary<string, bool>";
         static readonly HashSet<string> ApiMembers = new HashSet<string> { "Client", "Default", "Equals", "GetHashCode", "GetType", "ToString" };
 
         readonly Schema schema;
@@ -83,7 +84,9 @@ namespace Synthigy.Gen
                 }
                 if (MutateVerbs.Contains(o.Op))
                 {
-                    Warnings.Add($"skipped @{o.Op} {o.Name}: mutations are generated from the schema; use api.{EntityPascal(o.Entity)}.{Pascal(o.Op)}Async(data)");
+                    Warnings.Add(o.Op == "release"
+                        ? $"skipped @release {o.Name}: use client.ReleaseAsync(\"{o.Entity}\", xids)"
+                        : $"skipped @{o.Op} {o.Name}: mutations are generated from the schema; use api.{EntityPascal(o.Entity)}.{Pascal(o.Op)}Async(data)");
                     continue;
                 }
                 var nsName = o.Namespace != "" ? o.Namespace : o.Entity;
@@ -168,15 +171,15 @@ namespace Synthigy.Gen
         Generated EmitOp(Ns ns, IrOp o)
         {
             if (o.Op == "") throw new GenException($"op \"{o.Name}\": IR is missing the \"op\" kind (stale contract?): re-pull with `synthigy-gen --pull`");
-            if (o.Op != "search" && o.Op != "get" && o.Op != "sql-template")
-                throw new GenException($"op \"{o.Name}\": unknown op kind \"{o.Op}\" (expected search|get|sql-template)");
+            if (o.Op != "search" && o.Op != "get" && o.Op != "slice" && o.Op != "purge" && o.Op != "claim" && o.Op != "sql-template")
+                throw new GenException($"op \"{o.Name}\": unknown op kind \"{o.Op}\" (expected search|get|slice|purge|claim|sql-template)");
 
             var typeName = ns.Name + Pascal(o.Name);
             if (reserved.Contains(typeName)) typeName += "Result";
             var method = Pascal(o.Name);
             var isSql = o.Op == "sql-template";
             if (isSql) AddType(typeName, PlainResult(typeName, o.Result));
-            else Projection(typeName, o.Entity, o.Result.Fields);
+            else if (o.Op != "slice") Projection(typeName, o.Entity, o.Result.Fields);
 
             var hasParams = o.Params.Count > 0;
             var paramsType = typeName + "Params";
@@ -191,10 +194,12 @@ namespace Synthigy.Gen
 
             if (isSql)
                 ns.Members.Add($"        public Task<List<{typeName}>> {method}Async({pSig}{tail}) =>\n            api.Client.SqlTemplateAsync<{typeName}>({srcConst}, {pExpr}, options, ct);");
+            else if (o.Op == "slice")
+                ns.Members.Add($"        public async Task<{SliceType}> {method}Async({pSig}{tail}) =>\n            await api.Client.QueryOneAsync<{SliceType}>({srcConst}, {pExpr}, CallOptions.For(options, \"slice\"), ct).ConfigureAwait(false) ?? new {SliceType}();");
             else if (o.Op == "get")
                 ns.Members.Add($"        public Task<{typeName}?> {method}Async({pSig}{tail}) =>\n            api.Client.QueryOneAsync<{typeName}>({srcConst}, {pExpr}, CallOptions.For(options, \"get\"), ct);");
             else
-                ns.Members.Add($"        public Task<List<{typeName}>> {method}Async({pSig}{tail}) =>\n            api.Client.QueryAsync<{typeName}>({srcConst}, {pExpr}, CallOptions.For(options, \"search\"), ct);");
+                ns.Members.Add($"        public Task<List<{typeName}>> {method}Async({pSig}{tail}) =>\n            api.Client.QueryAsync<{typeName}>({srcConst}, {pExpr}, CallOptions.For(options, \"{o.Op}\"), ct);");
 
             var (on, entities) = WatchInfo(o.Watch);
             if (on)
@@ -268,12 +273,12 @@ namespace Synthigy.Gen
                 var m = members[i];
                 var F = FieldOf(m);
                 var single = m.Op.Op == "get";
-                var t = single ? m.TypeName + "?" : $"List<{m.TypeName}>";
-                fields.Add($"        public {t} {F} {{ get; internal set; }}{(single ? "" : " = new List<" + m.TypeName + ">();")}");
+                var t = single ? m.TypeName + "?" : m.Op.Op == "slice" ? SliceType : $"List<{m.TypeName}>";
+                fields.Add($"        public {t} {F} {{ get; internal set; }}{(single ? "" : " = new " + t + "();")}");
                 fields.Add($"        public SynthigyException? {F}Error {{ get; internal set; }}");
                 var src = Lit(m.Source);
                 calls.Add(m.Op.Op == "sql-template" ? $"                Ops.SqlTemplate({src}, p)," : $"                Ops.Query({src}, p, {Lit(m.Op.Op)}),");
-                var decode = single ? $"rs[{i}].As<{m.TypeName}>()" : $"rs[{i}].As<List<{m.TypeName}>>() ?? new List<{m.TypeName}>()";
+                var decode = single ? $"rs[{i}].As<{m.TypeName}>()" : $"rs[{i}].As<{t}>() ?? new {t}()";
                 decodes.Add($"            try {{ result.{F} = {decode}; }} catch (SynthigyException e) {{ result.{F}Error = e; }}");
             }
             types.Append($"    /// <summary>Each member's result; a failed member carries its error in the matching Error property and leaves the others intact.</summary>\n");

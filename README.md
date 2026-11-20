@@ -31,6 +31,11 @@ public class Movie
 
 Run it with `synthigy exec -- dotnet run`.
 
+Record locks: `ClaimAsync` locks up to `_limit` free matching rows to the caller
+and returns them, `RenewAsync` re-claims held rows by xid to extend the lease (a
+row missing from the answer is no longer held), `ReleaseAsync` frees them. A lock
+guards only the row's own columns: delete, purge and links ignore it.
+
 `SynthigyClient.Connect` installs the process-wide client (`SynthigyClient.Default`); calling it again closes the
 previous one. Construct `new SynthigyClient(options)` for tests or a second endpoint, or register one as a
 singleton in dependency injection.

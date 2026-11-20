@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+### Added
+- **Record locks (engine 0.5.6+):** `ClaimAsync`, `RenewAsync` and `ReleaseAsync`, with `Ops.Claim` / `Ops.Release`. `@claim` documents generate typed functions; `@release` documents are skipped with a pointer to the client method.
+- **Codegen:** `@slice` documents generate a method returning a relation-name-to-boolean map (empty when the engine sends null), also as a `@batch` member; `@purge` generates a list method. Generated claim and purge methods send their own verb.
+
 ## 0.4.0
 
 ### Breaking
@@ -12,7 +18,7 @@
   multiplexer's back. Declare interest with `Watch`; `SubscriptionsAsync` still shows what the engine holds.
 
 ### Added
-- **Each event stream has its own subscription set** (engine 0.5.4+). Every connection gets a fresh stream id
+- **Each event stream has its own subscription set** (engine 0.5.5+). Every connection gets a fresh stream id
   (`/data/events?stream=…`, also on the `sse/open` event as `Event.Stream`) and each subscription POST names it,
   so two processes on one client id no longer overwrite each other's watches. `SubscriptionsAsync` asks about the
   watch stream when one is open. An older engine ignores the id and keeps one set per client.
