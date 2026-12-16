@@ -30,6 +30,7 @@ namespace Synthigy
         readonly ITokenSource tokens;
         readonly bool keepAlive;
         readonly string? clientId;
+        internal string? ClientId => clientId;
         readonly string? clientSecret;
         readonly ILoginStore? loginStore;
 
@@ -94,7 +95,7 @@ namespace Synthigy
         public async Task<IReadOnlyList<OpResult>> ExecAsync(IEnumerable<Operation> operations, CallOptions? options = null, CancellationToken ct = default)
         {
             var body = new Dictionary<string, object?> { ["operations"] = operations.ToList() };
-            if (Pick(options?.ActingAs) is string actingAs) body["acting_as"] = actingAs;
+            if (Pick(options?.ActingSession) is string actingAs) body["acting_sid"] = actingAs;
             if ((Pick(options?.KeyFormat) ?? Pick(defaultKeyFormat)) is string kf) body["key_format"] = kf;
 
             var (raw, rid) = await PostDataAsync(body, ct).ConfigureAwait(false);
@@ -122,6 +123,34 @@ namespace Synthigy
                 }
             }
             return results;
+        }
+
+        /// <summary>Keyed exec: {alias: TypedOp or Operation} in ONE request → {alias: decoded}. Insertion order is the write order; a failed TypedOp slot decodes to its SynthigyException VALUE; a raw Operation passes its OpResult through.</summary>
+        public async Task<Dictionary<string, object?>> ExecAsync(IReadOnlyDictionary<string, object?> keyed, CallOptions? options = null, CancellationToken ct = default)
+        {
+            var ops = new List<Operation>();
+            foreach (var v in keyed.Values) ops.Add(v is ITypedOp t ? t.Operation : (Operation)v!);
+            var results = await ExecAsync(ops, options, ct).ConfigureAwait(false);
+            var decoded = new Dictionary<string, object?>();
+            var i = 0;
+            foreach (var (alias, v) in keyed)
+            {
+                var slot = v is ITypedOp t ? t.Decode(results[i]) : results[i];
+                if (options?.ThrowOnError == true && slot is SynthigyException ex) throw ex;
+                decoded[alias] = slot;
+                i++;
+            }
+            return decoded;
+        }
+
+        /// <summary>Runs one op-builder value; throws its SynthigyException on failure.</summary>
+        public async Task<T?> ExecOpAsync<T>(TypedOp<T> op, CallOptions? options = null, CancellationToken ct = default)
+        {
+            var results = await ExecAsync(new[] { op.Operation }, options, ct).ConfigureAwait(false);
+            if (results.Count == 0) throw new SynthigyException("server returned no results", "INTERNAL_ERROR");
+            var v = op.Decode(results[0]);
+            if (v is SynthigyException ex) throw ex;
+            return (T?)v;
         }
 
         internal async Task<OpResult> ExecOneAsync(Operation op, CallOptions? options, CancellationToken ct)
@@ -215,13 +244,13 @@ namespace Synthigy
                 var completion = streaming ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead;
                 return await http.SendAsync(req, completion, linked?.Token ?? ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
             {
-                throw new SynthigyException("request timed out", "TIMEOUT");
+                throw SynthigyException.Timeout(e);
             }
             catch (HttpRequestException e)
             {
-                throw new SynthigyException(e.Message, "NETWORK_ERROR");
+                throw SynthigyException.Transport(e);
             }
         }
 

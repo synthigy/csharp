@@ -28,6 +28,9 @@ namespace Synthigy
 
         /// <summary>SinceAsync answers what came strictly after this timestamp.</summary>
         public object? Cursor { get; set; }
+
+        /// <summary>SinceAsync answers rows after this seq; pass the last row's seq to page (0 to start).</summary>
+        public long? Seq { get; set; }
     }
 
     /// <summary>The temporal reads over the audit history (POST /history).</summary>
@@ -75,6 +78,7 @@ namespace Synthigy
         {
             var opts = new Dictionary<string, object?>();
             if (o?.Cursor != null) opts["cursor"] = o.Cursor;
+            if (o?.Seq != null) opts["seq"] = o.Seq;
             Common(opts, o, track: true);
             return PostAsync("since", opts, ct);
         }
@@ -108,14 +112,20 @@ namespace Synthigy
     {
         public HistoryApi History => new HistoryApi(this);
 
-        /// <summary>The history rows of each record after from, asked per record, eight at a time; a failed read adds nothing.</summary>
+        /// <summary>The whole-replay budget of a watch backfill when the client sets no timeout; the watch must never freeze longer than this.</summary>
+        internal static TimeSpan BackfillPageMillis = TimeSpan.FromSeconds(30);
+
+        /// <summary>The history rows of each record after from, asked per record, eight at a time; a failed or stuck read adds nothing. One budget covers the WHOLE replay — when it expires no further batches are asked and whatever landed is returned.</summary>
         internal async Task<List<JsonObject>> BackfillRowsAsync(IReadOnlyList<string> records, string from, int limit, CancellationToken ct)
         {
-            var to = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+            var to = DateTime.UtcNow.AddHours(1).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+            var deadline = DateTime.UtcNow + (timeout ?? BackfillPageMillis);
             var rows = new List<JsonObject>();
             for (var i = 0; i < records.Count; i += 8)
             {
-                var pages = await Task.WhenAll(records.Skip(i).Take(8).Select(async x =>
+                var remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero) break;
+                var pages = records.Skip(i).Take(8).Select(async x =>
                 {
                     try
                     {
@@ -125,9 +135,10 @@ namespace Synthigy
                     {
                         return null;
                     }
-                })).ConfigureAwait(false);
+                }).ToList();
+                await Task.WhenAny(Task.WhenAll(pages), Task.Delay(remaining, ct)).ConfigureAwait(false);
                 foreach (var p in pages)
-                    if (p is JsonArray a) rows.AddRange(a.OfType<JsonObject>());
+                    if (p.IsCompletedSuccessfully && p.Result is JsonArray a) rows.AddRange(a.OfType<JsonObject>());
             }
             return rows;
         }
@@ -135,11 +146,15 @@ namespace Synthigy
         /// <summary>Folds attribute-level history rows into one record event per record and op after from, oldest first.</summary>
         internal static List<WatchEvent> FoldHistory(IEnumerable<JsonObject> rows, ICollection<string> records, string from)
         {
+            var sorted = rows.Reverse()
+                .OrderBy(r => First(r, "ts"), StringComparer.Ordinal)
+                .ThenBy(r => r["seq"] is JsonValue v && v.TryGetValue<double>(out var d) ? d : 0)
+                .ToList();
             var byKey = new Dictionary<string, WatchEvent>();
-            var order = new List<string>();
-            foreach (var r in rows)
+            var folded = new List<WatchEvent>();
+            foreach (var r in sorted)
             {
-                var xid = First(r, "recordXid", "record-xid");
+                var xid = First(r, "record-xid", "recordXid");
                 var ts = First(r, "ts");
                 if (xid == "" || !records.Contains(xid) || string.CompareOrdinal(ts, from) <= 0) continue;
                 var op = First(r, "op");
@@ -147,26 +162,19 @@ namespace Synthigy
                 var key = xid + "::" + type;
                 if (!byKey.TryGetValue(key, out var ev))
                 {
-                    ev = new WatchEvent
-                    {
-                        Type = type,
-                        Record = xid,
-                        Ts = ts,
-                        Txid = First(r, "txid"),
-                        Actor = First(r, "actorXid", "actor-xid"),
-                        Request = First(r, "requestId", "request-id"),
-                        Scope = First(r, "scopeXid", "scope-xid"),
-                        After = new JsonObject(),
-                        FromBackfill = true,
-                    };
+                    ev = new WatchEvent { Type = type, Record = xid, After = new JsonObject(), FromBackfill = true };
                     byKey[key] = ev;
-                    order.Add(key);
+                    folded.Add(ev);
                 }
-                var attr = First(r, "attributeXid", "attribute-xid");
+                ev.Ts = ts;
+                ev.Txid = First(r, "txid");
+                ev.Actor = First(r, "actor", "actor-xid", "actorXid");
+                ev.Request = First(r, "request", "request-id", "requestId");
+                ev.Scope = First(r, "scope", "scope-xid", "scopeXid");
+                var attr = First(r, "attribute-xid", "attributeXid");
                 if (attr != "" && attr != "__delete__") ev.After![attr] = r["value"]?.DeepClone();
-                if (string.CompareOrdinal(ts, ev.Ts) > 0) ev.Ts = ts;
             }
-            var folded = order.Select(k => byKey[k]).OrderBy(e => e.Ts, StringComparer.Ordinal).ToList();
+            folded = folded.OrderBy(e => e.Ts, StringComparer.Ordinal).ToList();
             foreach (var ev in folded)
                 if (ev.Type == "record/delete") ev.After = null;
             return folded;

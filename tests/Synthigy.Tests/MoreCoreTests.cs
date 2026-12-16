@@ -116,9 +116,9 @@ namespace Synthigy.Tests
         [Fact]
         public async Task WhoamiDecodesTheIdentity()
         {
-            var stub = new Stub().Reply(200, Stub.Ok("{\"xid\":\"u1\",\"name\":\"svc\",\"active\":true,\"superuser\":false,\"roles\":[\"Reader\"],\"groups\":[],\"client\":{\"id\":\"svc\",\"trusted\":true}}"));
-            var me = await stub.Client().WhoamiAsync(new CallOptions { ActingAs = "u2" });
-            Assert.Equal(("u1", true, "Reader", true), (me.Xid, me.Active, me.Roles.Single(), me.Client!.Trusted));
+            var stub = new Stub().Reply(200, Stub.Ok("{\"xid\":\"u1\",\"name\":\"svc\",\"active\":true,\"superuser\":false,\"roles\":[\"Reader\"],\"groups\":[],\"client\":{\"id\":\"svc\",\"may_act\":true}}"));
+            var me = await stub.Client().WhoamiAsync(new CallOptions { ActingSession = "u2" });
+            Assert.Equal(("u1", true, "Reader", true), (me.Xid, me.Active, me.Roles.Single(), me.Client!.MayAct));
             Assert.Equal("{\"op\":\"whoami\"}", Op(stub).ToJsonString());
         }
 

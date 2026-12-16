@@ -75,12 +75,27 @@ namespace Synthigy.LiveTests
         }
 
         [LiveFact(E, Id, Secret)]
-        public async Task ATrustedClientActingAsAnUnknownUserIsRefused()
+        public async Task AnUnknownSessionIsRefused()
         {
             using var c = Client();
             var e = await Refused(() => c.SearchAsync(Entity, new Args { ["_limit"] = 1 }, Selection.Fields("xid"),
-                new CallOptions { ActingAs = "definitely-not-a-real-user-xid" }));
-            Assert.Equal("USER_NOT_FOUND", e.Code);
+                new CallOptions { ActingSession = "definitely-not-a-real-session-xid" }));
+            Assert.Equal("SESSION_NOT_FOUND", e.Code);
+        }
+
+        [LiveFact(E, Id, Secret)]
+        public async Task ASeededSessionRunsWhoamiAsItsUser()
+        {
+            using var c = Client();
+            var person = await c.SyncAsync("User", new Dictionary<string, object?> { ["name"] = "cs-acting-" + Xid.New(), ["active"] = true, ["type"] = "PERSON" }, new CallOptions { Returning = true });
+            var xid = person!["xid"]!.GetValue<string>();
+            try
+            {
+                var sid = await c.SeedSessionAsync(xid);
+                Assert.Equal(xid, (await c.WhoamiAsync(new CallOptions { ActingSession = sid })).Xid);
+                Assert.True((await c.WhoamiAsync()).Client!.MayAct);
+            }
+            finally { await c.DeleteAsync("User", new Dictionary<string, object?> { ["xid"] = xid }); }
         }
 
         [LiveFact(E, Id, Secret)]
@@ -208,7 +223,7 @@ namespace Synthigy.LiveTests
                 var me = await c.GetAsync("user", new Args { ["name"] = provId }, new Selection { ["groups"] = Selection.Fields("xid") });
                 var group = Str((me!["groups"] as JsonArray)?.FirstOrDefault()?["xid"]);
                 var account = new Dictionary<string, object?> { ["name"] = username, ["active"] = false };
-                if (group != null) account["owner_group"] = new Dictionary<string, object?> { ["xid"] = group };
+                if (group != null) account["owner_groups"] = new List<object?> { new Dictionary<string, object?> { ["xid"] = group } };
                 await c.SyncAsync("user", account);
                 var xid = Str((await c.GetAsync("user", new Args { ["name"] = username }, Selection.Fields("xid")))!["xid"]);
                 Assert.NotNull(xid);

@@ -180,17 +180,33 @@ namespace Synthigy.LiveTests
                 await Refused("reader put", () => rf.PutAsync(top + "r-" + run + ".bin", Bytes(bin)), "FORBIDDEN", "iam");
                 await Refused("reader folder", () => rf.FolderAsync(top + "r-" + run + "/"), "FORBIDDEN", "iam");
 
-                // 4b. a trusted client acting as the user and the reader.
-                var asReader = new FileOptions { ActingAs = readerMe.Xid };
-                var asUser = new FileOptions { ActingAs = userMe.Xid };
+                // 4b. a client acting through the user's and the reader's sessions.
+                async Task<string> Person(string name, string role)
+                {
+                    var rows = await bff.SearchAsync("User Role", new Args { ["name"] = new Dictionary<string, object?> { ["_eq"] = role } }, Selection.Fields("xid"));
+                    var p = await bff.SyncAsync("User", new Dictionary<string, object?>
+                    {
+                        ["name"] = name + "-" + run, ["active"] = true, ["type"] = "PERSON",
+                        ["roles"] = new[] { new Dictionary<string, object?> { ["xid"] = rows[0]["xid"]!.GetValue<string>() } },
+                    }, new CallOptions { Returning = true });
+                    return p!["xid"]!.GetValue<string>();
+                }
+                var pUser = await Person("acting-user", "File User");
+                var pReader = await Person("acting-reader", "File Reader");
+                foreach (var a in new[] { "write", "read", "delete" }) await af.ShareAsync(top, a, new[] { pUser }, null);
+                await af.ShareAsync(top, "read", new[] { pReader }, null);
+                await Task.Delay(6000);
+                var asReader = new FileOptions { ActingSession = await bff.SeedSessionAsync(pReader) };
+                var asUser = new FileOptions { ActingSession = await bff.SeedSessionAsync(pUser) };
                 Assert.NotNull(await bf.InfoAsync(loose.Xid));
                 Assert.Null(await bf.InfoAsync(loose.Xid, asReader));
                 Assert.Equal(bin, (await Read(bf, first.Xid, asReader)).Bytes);
                 await Refused("bff put as reader", () => bf.PutAsync(top + "bff-r-" + run + ".bin", Bytes(bin), asReader), "FORBIDDEN", "iam");
                 var own = await bf.PutAsync(top + "bff-u-" + run + ".bin", Bytes(bin), asUser);
-                Assert.Equal(userMe.Xid, own.UploadedBy?.Xid);
+                Assert.Equal(pUser, own.UploadedBy?.Xid);
                 await bf.DeleteAsync(own.Xid, asUser);
-                await Refused("untrusted client acting", () => af.InfoAsync(first.Xid, asReader), "NOT_TRUSTED");
+                await Refused("another client's session", () => af.InfoAsync(first.Xid, asReader), "SESSION_CLIENT_MISMATCH");
+                foreach (var x in new[] { pUser, pReader }) await bff.DeleteAsync("User", new Dictionary<string, object?> { ["xid"] = x });
 
                 // 5. links for browsers.
                 var notePath = top + "note-" + run + ".txt";

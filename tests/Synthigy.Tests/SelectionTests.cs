@@ -44,7 +44,7 @@ namespace Synthigy.Tests
             var w = Wire(new Selection
             {
                 ["roles"] = new Selection { ["name"] = null, ["scopes"] = Selection.Fields("name") },
-                ["teams"] = Selection.Rel(Selection.Fields("name"), new Args { ["_maybe"] = new Dictionary<string, object?>() }),
+                ["teams"] = Selection.Rel(Selection.Fields("name"), new Args { ["_not"] = new Dictionary<string, object?>() }),
                 ["tags"] = new[] { "label" },
             });
             Assert.DoesNotContain("_join", w);

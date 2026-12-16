@@ -86,6 +86,14 @@ namespace Synthigy.Tests
             Assert.Equal("EMPTY_INTEREST", Assert.Throws<SynthigyException>(() => new Engine().Client().Watch(new WatchInterest())).Code);
 
         [Fact]
+        public void ASessionAloneIsAnInterest()
+        {
+            var n = new WatchInterest { ActingSession = "sa" }.Normalized();
+            Assert.Empty(n.Records);
+            Assert.Equal("sa", n.ActingSession);
+        }
+
+        [Fact]
         public async Task OpsNarrowWhichEventsArrive()
         {
             var (_, _, w, pipe) = await Open(new WatchInterest { Records = new[] { "r" }, Ops = new[] { "delete", "link" } });
@@ -173,7 +181,7 @@ namespace Synthigy.Tests
             using var sw = c.WatchSchema();
             var pipe = engine.NextStream();
             var e = sw.Events().GetAsyncEnumerator();
-            pipe.Event("{\"type\":\"runtime-model\"}", name: "runtime-model");
+            pipe.Event("{\"action\":\"deploy\"}", name: "runtime-model");
             Assert.Equal("schema/changed", (await Next(e)).Type);
         }
 
@@ -216,6 +224,116 @@ namespace Synthigy.Tests
             Assert.Equal(("query/removed", "a"), (got[1].Type, got[1].Record));
             Assert.Equal("B", q.List<Movie>().Single().Title);
             Assert.Equal("a", q.InitialAs<Movie>().Single().Xid);
+        }
+
+        [Fact]
+        public async Task TheQueryWatchEntityTrackIsInsertScopedOnTheWire()
+        {
+            var engine = new Engine { OnData = _ => Stub.Ok("[{\"xid\":\"m-1\"}]") };
+            var c = engine.Client();
+            var open = c.WatchQueryAsync("Movie");
+            engine.NextStream();
+            using var q = await open.WaitAsync(Wait);
+            var subs = engine.NextSet()["subscriptions"]!;
+            var item = ((JsonArray)subs).Where(i => (string?)i!["type"] == "entity").Single();
+            Assert.Equal("movie", ((JsonArray)item["entities"]!).Single()!.GetValue<string>());
+            Assert.Equal("insert", ((JsonArray)item["operations"]!).Single()!.GetValue<string>());
+        }
+
+        [Fact]
+        public void AnEntityPokeHonorsEntityOps()
+        {
+            var i = new WatchInterest { Entities = new[] { "movie" }, EntityOps = new[] { "insert" } }.Normalized();
+            bool Matches(string json) => i.Matches(Event.Parse(json)!);
+            Assert.True(Matches("{\"type\":\"entity/touched\",\"entity\":\"movie\",\"operations\":[\"insert\",\"update\"]}"));
+            Assert.False(Matches("{\"type\":\"entity/touched\",\"entity\":\"movie\",\"operations\":[\"update\",\"delete\"]}"));
+            Assert.True(Matches("{\"type\":\"entity/touched\",\"entity\":\"movie\"}"));
+            Assert.False(Matches("{\"type\":\"entity/touched\",\"entity\":\"other\",\"operations\":[\"insert\"]}"));
+        }
+
+        static WatchInterest Acting(string sid, params string[] xids) => new WatchInterest { Records = xids, ActingSession = sid };
+
+        [Fact]
+        public async Task ADeadSessionClosesOnlyItsOwnWatches()
+        {
+            var engine = new Engine { OnSubscriptionSet = _ => Stub.Response(200, "{\"ok\":true,\"sessions\":{\"sa\":{\"code\":\"SESSION_INACTIVE\"}}}") };
+            var c = engine.Client();
+            using var a = c.Watch(Acting("sa", "rA"));
+            using var b = c.Watch(Acting("sb", "rB"));
+            engine.NextStream();
+            var ea = a.Events().GetAsyncEnumerator();
+            var ended = await Next(ea);
+            Assert.Equal("session/ended", ended.Type);
+            Assert.Equal("sa", ended.Sid);
+            Assert.Equal("SESSION_INACTIVE", ended.Code);
+            Assert.False(await ea.MoveNextAsync());
+            Assert.Single(b.Interest.Records);
+        }
+
+        [Fact]
+        public async Task UnreadableRecordsLeaveTheWatchInterestAndAreReported()
+        {
+            var engine = new Engine { OnSubscriptionSet = _ => Stub.Response(200, "{\"ok\":true,\"sessions\":{\"sa\":{\"code\":\"RECORD_NOT_READABLE\",\"records\":[\"bobs\"]}}}") };
+            var c = engine.Client();
+            using var w = c.Watch(Acting("sa", "bobs", "r4"));
+            engine.NextStream();
+            var ev = await Next(w.Events().GetAsyncEnumerator());
+            Assert.Equal("records/unreadable", ev.Type);
+            Assert.Equal(new[] { "bobs" }, ev.Records);
+            Assert.Equal(new[] { "r4" }, w.Interest.Records);
+        }
+
+        [Fact]
+        public async Task ASessionThatLosesEveryRecordKeepsItsWatch()
+        {
+            var engine = new Engine { OnSubscriptionSet = _ => Stub.Response(200, "{\"ok\":true,\"sessions\":{\"sa\":{\"code\":\"RECORD_NOT_READABLE\",\"records\":[\"bobs\"]}}}") };
+            var c = engine.Client();
+            using var w = c.Watch(Acting("sa", "bobs"));
+            engine.NextStream();
+            Assert.Equal("records/unreadable", (await Next(w.Events().GetAsyncEnumerator())).Type);
+            Assert.Empty(w.Interest.Records);
+            engine.NextSet();
+            Assert.Equal("[{\"type\":\"runtime-model\"}]", engine.NextSet()["subscriptions"]!.ToJsonString());
+        }
+
+        [Fact]
+        public async Task AnActingSessionQueryWatchMayHoldNoRows()
+        {
+            var engine = new Engine { OnData = _ => Stub.Ok("[]") };
+            var c = engine.Client();
+            var open = c.WatchQueryXsqlAsync("movie\n  title", null, new CallOptions { Entity = "MovieRating", ActingSession = "sid-1" });
+            engine.NextStream();
+            using var q = await open.WaitAsync(Wait);
+            Assert.Empty(q.Handle.Interest.Records);
+            Assert.Equal("sid-1", q.Handle.Interest.ActingSession);
+        }
+
+        [Fact]
+        public async Task ASessionEndedPushClosesThatSidsWatches()
+        {
+            var engine = new Engine();
+            var c = engine.Client();
+            using var a = c.Watch(Acting("sa", "rA"));
+            using var b = c.Watch(Acting("sb", "rB"));
+            var pipe = engine.NextStream();
+            engine.NextSet();
+            var ea = a.Events().GetAsyncEnumerator();
+            pipe.Event("{\"type\":\"session/ended\",\"sid\":\"sa\"}");
+            Assert.Equal("session/ended", (await Next(ea)).Type);
+            Assert.False(await ea.MoveNextAsync());
+            Assert.Single(b.Interest.Records);
+        }
+
+        [Fact]
+        public async Task AnActingSessionQueryWatchSendsNoEntityTrack()
+        {
+            var engine = new Engine { OnData = _ => Stub.Ok("[{\"xid\":\"m-1\"}]") };
+            var c = engine.Client();
+            var open = c.WatchQueryAsync("Movie", options: new CallOptions { ActingSession = "sid-1" });
+            engine.NextStream();
+            using var q = await open.WaitAsync(Wait);
+            var subs = (JsonArray)engine.NextSet()["subscriptions"]!;
+            Assert.DoesNotContain(subs, i => (string?)i!["type"] == "entity");
         }
 
         [Fact]
@@ -264,7 +382,7 @@ namespace Synthigy.Tests
             var open = c.WatchQueryXsqlAsync("movie\n  title", null, new CallOptions { Entity = "MovieRating" });
             engine.NextStream();
             using var q = await open.WaitAsync(Wait);
-            Assert.Equal(new[] { "movie-rating" }, q.Handle.Interest.Entities);
+            Assert.Equal(new[] { "movierating" }, q.Handle.Interest.Entities);
         }
 
         [Fact]

@@ -63,6 +63,7 @@ namespace Synthigy
     public sealed class LoginUser
     {
         public string Xid { get; set; } = "";
+        public string Sid { get; set; } = "";
         public string Name { get; set; } = "";
         public List<string> Scopes { get; set; } = new List<string>();
     }
@@ -126,13 +127,13 @@ namespace Synthigy
             {
                 resp = await http.SendAsync(req, linked?.Token ?? ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
             {
-                throw new SynthigyException("request timed out", "TIMEOUT");
+                throw SynthigyException.Timeout(e);
             }
             catch (HttpRequestException e)
             {
-                throw new SynthigyException(e.Message, "NETWORK_ERROR");
+                throw SynthigyException.Transport(e);
             }
             using (resp)
             {
@@ -150,14 +151,14 @@ namespace Synthigy
                     ?? throw new SynthigyException("token response carried no readable id_token: request the openid scope, which is what names the user.", "LOGIN_EXCHANGE_FAILED");
                 var xid = Event.Str(claims, "xid");
                 if (xid == "")
-                    throw new SynthigyException("id_token carries no xid claim: without it the user can't be named in ActingAs, and calls would silently run as this service.", "LOGIN_EXCHANGE_FAILED");
+                    throw new SynthigyException("id_token carries no xid claim: without it the user can't be identified, and calls would silently run as this service.", "LOGIN_EXCHANGE_FAILED");
                 if (Event.Str(claims, "nonce") != pending.Nonce)
                     throw new SynthigyException("id_token nonce does not match the one this login started with", "LOGIN_NONCE_MISMATCH");
                 var scope = Event.Str(tokens, "scope");
                 if (scope == "") scope = Event.Str(claims, "scope");
                 return new LoginResult
                 {
-                    User = new LoginUser { Xid = xid, Name = Event.Str(claims, "sub"), Scopes = scope.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).ToList() },
+                    User = new LoginUser { Xid = xid, Sid = Event.Str(JwtClaims(Event.Str(tokens, "access_token")) ?? new JsonObject(), "sid"), Name = Event.Str(claims, "sub"), Scopes = scope.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).ToList() },
                     Tokens = tokens,
                     ReturnTo = pending.ReturnTo,
                 };

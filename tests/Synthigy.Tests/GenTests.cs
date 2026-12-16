@@ -91,6 +91,29 @@ namespace Synthigy.Tests
         static object? Get(object o, string prop) => o.GetType().GetProperty(prop)!.GetValue(o);
 
         [Fact]
+        public async Task OpBuildersRunThroughKeyedExecInKeyOrder()
+        {
+            var asm = Compile(Gen().Code);
+            var stub = new Stub().Reply(200, "{\"results\":[{\"ok\":true,\"data\":{\"count\":1}},"
+                + "{\"ok\":true,\"data\":[{\"title\":\"Blue\",\"plays\":7,\"track_count\":2,\"tracks\":[]}]}]}");
+            var c = stub.Client();
+            var music = Ns(Api(asm, c), "MusicAlbum");
+            var write = New(asm, "MusicAlbumWrite", new() { ["Title"] = "Blue" });
+            var syncBuilder = music.GetType().GetMethod("OpSync")!.Invoke(music, new object?[] { write, false })!;
+            var listParams = New(asm, "MusicAlbumListParams", new() { ["Min"] = 0L });
+            var listBuilder = music.GetType().GetMethod("OpList")!.Invoke(music, new object?[] { listParams })!;
+
+            var result = await c.ExecAsync(new Dictionary<string, object?> { ["w"] = syncBuilder, ["l"] = listBuilder });
+
+            var ops = (JsonArray)stub.Requests[0].Json!["operations"]!;
+            Assert.Equal("sync", (string)ops[0]!["op"]!);
+            Assert.Equal("xsql", (string)ops[1]!["op"]!);
+            Assert.Equal("{\"count\":1}", ((JsonNode)result["w"]!).ToJsonString());
+            var rows = (IList)result["l"]!;
+            Assert.Equal("Blue", (string)Get(rows[0]!, "Title")!);
+        }
+
+        [Fact]
         public void TheGeneratedCodeCompilesWithoutWarnings() => Compile(Gen().Code);
 
         [Fact]
@@ -133,11 +156,11 @@ namespace Synthigy.Tests
             var asm = Compile(Gen().Code);
             var stub = new Stub().Reply(200, Stub.Ok("[{\"title\":\"Blue\",\"plays\":7,\"track_count\":2,\"tracks\":[{\"name\":\"a\"}]}]"));
             var p = New(asm, "MusicAlbumListParams", new() { ["Min"] = 5L, ["Tags"] = new List<string> { "x" } });
-            var rows = (IList)(await Call(Ns(Api(asm, stub.Client()), "MusicAlbum"), "ListAsync", p, new CallOptions { ActingAs = "u1" }))!;
+            var rows = (IList)(await Call(Ns(Api(asm, stub.Client()), "MusicAlbum"), "ListAsync", p, new CallOptions { ActingSession = "u1" }))!;
             var op = stub.Requests[0].Json!["operations"]![0]!;
             Assert.Equal("@search list\nmusic_album (plays > ?min:int)\n  title\n  plays", op["xsql"]!.GetValue<string>());
             Assert.Equal("{\"min\":5,\"tags\":[\"x\"]}", op["params"]!.ToJsonString());
-            Assert.Equal("u1", stub.Requests[0].Json!["acting_as"]!.GetValue<string>());
+            Assert.Equal("u1", stub.Requests[0].Json!["acting_sid"]!.GetValue<string>());
             Assert.Equal(("Blue", 2L), ((string)Get(rows[0]!, "Title")!, (long)Get(rows[0]!, "TrackCount")!));
             Assert.Equal("a", Get(((IList)Get(rows[0]!, "Tracks")!)[0]!, "Name"));
         }

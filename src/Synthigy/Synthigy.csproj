@@ -6,7 +6,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>Synthigy</RootNamespace>
     <PackageId>Synthigy</PackageId>
-    <Version>0.4.1</Version>
+    <Version>0.7.0</Version>
     <Authors>Robert Geršak</Authors>
     <Description>Client for Synthigy's /data endpoint.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -26,5 +26,6 @@
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="Synthigy.Tests" />
+    <InternalsVisibleTo Include="Synthigy.LiveTests" />
   </ItemGroup>
 </Project>

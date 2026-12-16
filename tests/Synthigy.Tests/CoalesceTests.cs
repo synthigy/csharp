@@ -36,16 +36,16 @@ namespace Synthigy.Tests
         }
 
         [Fact]
-        public void ADeleteSupersedesAndLaterUpdatesAreDropped()
+        public void ADeleteSupersedesAndALaterUpdateQueuesAfterIt()
         {
             var b = new CoalesceBuffer("coalesce", 100);
             b.Push(Update("r", 1, "v"));
             b.Push(new WatchEvent { Type = "record/delete", Record = "r" });
             b.Push(Update("r", 2, "v"));
             b.Push(Update("s", 1));
-            var got = Take(b, 2);
-            Assert.Equal(new[] { "record/delete", "record/update" }, got.Select(e => e.Type));
-            Assert.Equal("s", got[1].Record);
+            var got = Take(b, 3);
+            Assert.Equal(new[] { "record/delete", "record/update", "record/update" }, got.Select(e => e.Type));
+            Assert.Equal(new[] { "r", "r", "s" }, got.Select(e => e.Record));
         }
 
         [Fact]

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -91,6 +92,55 @@ namespace Synthigy
     }
 
     /// <summary>One entry of a /data response: the data, or the op's error.</summary>
+    /// <summary>What a keyed exec decodes with — implemented by TypedOp&lt;T&gt;.</summary>
+    public interface ITypedOp
+    {
+        Operation Operation { get; }
+
+        /// <summary>Decodes one result slot; a failed op decodes to its SynthigyException value.</summary>
+        object? Decode(OpResult result);
+    }
+
+    /// <summary>A generated op as a value — the wire operation plus how its result slot decodes.</summary>
+    public sealed class TypedOp<T> : ITypedOp
+    {
+        public Operation Operation { get; }
+
+        /// <summary>How the slot decodes: "get", "slice", "raw", or any list-shaped verb.</summary>
+        public string Unwrap { get; }
+
+        private TypedOp(Operation operation, string unwrap)
+        {
+            Operation = operation;
+            Unwrap = unwrap;
+        }
+
+        /// <summary>A list-shaped read (search, claim, purge, sql-template).</summary>
+        public static TypedOp<List<T>> Of(Operation operation) => new(operation, "list");
+
+        /// <summary>A `get` read — decodes to the record or null.</summary>
+        public static TypedOp<T> One(Operation operation) => new(operation, "get");
+
+        /// <summary>A `slice` read — decodes to relation → boolean, never null.</summary>
+        public static TypedOp<Dictionary<string, bool>> Slice(Operation operation) => new(operation, "slice");
+
+        /// <summary>A raw slot (writes, delete) — the data decodes as-is.</summary>
+        public static TypedOp<JsonNode> Raw(Operation operation) => new(operation, "raw");
+
+        public object? Decode(OpResult r)
+        {
+            if (!r.Ok) return r.Error;
+            var d = r.Data;
+            return Unwrap switch
+            {
+                "raw" => d,
+                "slice" => d is null ? new Dictionary<string, bool>() : Json.Decode<Dictionary<string, bool>>(d),
+                "get" => d is JsonObject ? Json.Decode<T>(d) : default,
+                _ => Json.Decode<T>(d) ?? Activator.CreateInstance<T>(),
+            };
+        }
+    }
+
     public sealed class OpResult
     {
         public bool Ok { get; internal set; }
@@ -136,11 +186,12 @@ namespace Synthigy
         public WhoAmIClient? Client { get; set; }
     }
 
-    /// <summary>The token's OAuth client; Trusted means it may act as users.</summary>
+    /// <summary>The token's OAuth client; MayAct means it may act for a session's user.</summary>
     public sealed class WhoAmIClient
     {
         public string Id { get; set; } = "";
-        public bool Trusted { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("may_act")]
+        public bool MayAct { get; set; }
     }
 
     /// <summary>What a deploy answers; Dataset is the xid DestroyAsync takes.</summary>

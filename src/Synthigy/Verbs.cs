@@ -160,7 +160,7 @@ namespace Synthigy
         public async Task<JsonNode?> RuntimeModelAsync(CallOptions? options = null, CancellationToken ct = default) =>
             (await ExecOneAsync(Ops.RuntimeModel(), options, ct).ConfigureAwait(false)).Data;
 
-        /// <summary>Who a call runs as; pass ActingAs to ask about a user.</summary>
+        /// <summary>Who a call runs as; pass ActingSession to ask about a session's user.</summary>
         public async Task<WhoAmI> WhoamiAsync(CallOptions? options = null, CancellationToken ct = default) =>
             Json.Decode<WhoAmI>((await ExecOneAsync(Ops.Whoami(), options, ct).ConfigureAwait(false)).Data) ?? new WhoAmI();
 

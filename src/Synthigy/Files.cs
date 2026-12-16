@@ -15,7 +15,7 @@ namespace Synthigy
     /// <summary>Settings for the file calls; each call uses the ones it knows.</summary>
     public sealed class FileOptions
     {
-        public string? ActingAs { get; set; }
+        public string? ActingSession { get; set; }
 
         /// <summary>The media type a put stores; omitted, the engine guesses it from the name.</summary>
         public string? ContentType { get; set; }
@@ -268,7 +268,7 @@ namespace Synthigy
                 var req = new HttpRequestMessage(method, url) { Content = content() };
                 foreach (var h in headers ?? new Dictionary<string, string>())
                     if (!req.Headers.TryAddWithoutValidation(h.Key, h.Value)) req.Content?.Headers.TryAddWithoutValidation(h.Key, h.Value);
-                if (!string.IsNullOrEmpty(actingAs)) req.Headers.TryAddWithoutValidation("X-Acting-As", actingAs);
+                if (!string.IsNullOrEmpty(actingAs)) req.Headers.TryAddWithoutValidation("X-Acting-Session", actingAs);
                 return req;
             }, ct, streaming, replayable).ConfigureAwait(false);
             var status = (int)resp.StatusCode;
@@ -289,7 +289,7 @@ namespace Synthigy
         {
             var json = payload == null ? null : Json.Serialize(payload);
             using var resp = await SendAsync(method, At(path, query),
-                () => json == null ? null : new StringContent(json, Encoding.UTF8, "application/json"), null, o?.ActingAs, ct, streaming: false).ConfigureAwait(false);
+                () => json == null ? null : new StringContent(json, Encoding.UTF8, "application/json"), null, o?.ActingSession, ct, streaming: false).ConfigureAwait(false);
             var raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
             return typeof(T) == typeof(object) || raw == "" ? default : Json.Decode<T>(Json.Parse(raw, "files response"));
         }
@@ -309,7 +309,7 @@ namespace Synthigy
                 if (stream.CanSeek) content.Headers.ContentLength = stream.Length - start;
                 if (!string.IsNullOrEmpty(o?.ContentType)) content.Headers.TryAddWithoutValidation("Content-Type", o!.ContentType);
                 return content;
-            }, headers, o?.ActingAs, ct, streaming: true, replayable: stream.CanSeek).ConfigureAwait(false);
+            }, headers, o?.ActingSession, ct, streaming: true, replayable: stream.CanSeek).ConfigureAwait(false);
             var raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
             return Json.Decode<FileInfo>(Json.Parse(raw, "file")) ?? new FileInfo();
         }
@@ -341,7 +341,7 @@ namespace Synthigy
                 path = XidPath(await XidAtAsync(target, o, ct).ConfigureAwait(false)) + "/versions/" + v;
                 query = "";
             }
-            var resp = await SendAsync(HttpMethod.Get, At(path, query), () => null, headers, o?.ActingAs, ct, streaming: true).ConfigureAwait(false);
+            var resp = await SendAsync(HttpMethod.Get, At(path, query), () => null, headers, o?.ActingSession, ct, streaming: true).ConfigureAwait(false);
             var etag = resp.Headers.ETag?.Tag?.Trim('"') ?? "";
             if (resp.StatusCode == HttpStatusCode.NotModified)
             {
@@ -361,7 +361,7 @@ namespace Synthigy
         public async Task<FileDownload> ZipAsync(IEnumerable<string>? files, IEnumerable<string>? folders, FileOptions? o = null, CancellationToken ct = default)
         {
             var json = Json.Serialize(new Dictionary<string, object?> { ["files"] = files?.ToList() ?? new List<string>(), ["folders"] = folders?.ToList() ?? new List<string>() });
-            var resp = await SendAsync(HttpMethod.Post, At("/zip", ""), () => new StringContent(json, Encoding.UTF8, "application/json"), null, o?.ActingAs, ct, streaming: true).ConfigureAwait(false);
+            var resp = await SendAsync(HttpMethod.Post, At("/zip", ""), () => new StringContent(json, Encoding.UTF8, "application/json"), null, o?.ActingSession, ct, streaming: true).ConfigureAwait(false);
             return new FileDownload(resp, await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
             {
                 ContentType = resp.Content.Headers.ContentType?.ToString() ?? "",
@@ -544,7 +544,7 @@ namespace Synthigy
                 {
                     var req = new HttpRequestMessage(head ? HttpMethod.Head : HttpMethod.Get, At(path, query));
                     foreach (var h in headers) req.Headers.TryAddWithoutValidation(h.Key, h.Value);
-                    if (!string.IsNullOrEmpty(o?.ActingAs)) req.Headers.TryAddWithoutValidation("X-Acting-As", o!.ActingAs);
+                    if (!string.IsNullOrEmpty(o?.ActingSession)) req.Headers.TryAddWithoutValidation("X-Acting-Session", o!.ActingSession);
                     return req;
                 }, ct, streaming: true).ConfigureAwait(false);
             }

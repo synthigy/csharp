@@ -450,6 +450,280 @@ namespace Synthigy.Tests
         }
 
         [Fact]
+        public async Task AHeldLiveEventTheReplayAlreadyDeliveredIsSkipped()
+        {
+            var release = new ManualResetEventSlim(false);
+            var engine = BackfillEngine(_ =>
+            {
+                release.Wait(Wait);
+                return "{\"result\":[{\"recordXid\":\"r1\",\"op\":\"change\",\"attributeXid\":\"A1\",\"value\":\"x\",\"ts\":\"t5\",\"txid\":\"x9\"}]}";
+            });
+            var (_, w, events, pipe) = await Backfilling(engine, new WatchInterest { Records = new[] { "r1" } });
+            pipe.End();
+            var next = engine.NextStream();
+            engine.NextSet();
+            next.Event("{\"type\":\"record/update\",\"record-xid\":\"r1\",\"after\":{},\"ts\":\"t5\",\"txid\":\"x9\"}");
+            next.Event("{\"type\":\"record/insert\",\"record-xid\":\"r1\",\"after\":{},\"ts\":\"t6\",\"txid\":\"x10\"}");
+            await Task.Delay(100);
+            release.Set();
+            Assert.True((await Next(events)).FromBackfill);
+            Assert.Equal("connection/resumed", (await Next(events)).Type);
+            var live = await Next(events);
+            Assert.Equal(("record/insert", "t6"), (live.Type, live.Ts));
+            w.Dispose();
+        }
+
+        [Fact]
+        public async Task ABackfillReadsPastTheClientClock()
+        {
+            string? to = null;
+            var engine = BackfillEngine(q =>
+            {
+                to = q["opts"]!["between"]![1]!.GetValue<string>();
+                return "{\"result\":[]}";
+            });
+            var c = engine.Client();
+            await c.BackfillRowsAsync(new[] { "r1" }, "t1", 7, CancellationToken.None);
+            Assert.True(DateTime.Parse(to!, null, System.Globalization.DateTimeStyles.RoundtripKind) > DateTime.UtcNow.AddMinutes(30));
+            c.Dispose();
+        }
+
+        [Fact]
+        public async Task AStuckHistoryReadAddsNothingAndReturnsWithinThePageBudget()
+        {
+            var engine = BackfillEngine(_ =>
+            {
+                Thread.Sleep(60000);
+                return "{}";
+            });
+            var prev = SynthigyClient.BackfillPageMillis;
+            SynthigyClient.BackfillPageMillis = TimeSpan.FromMilliseconds(300);
+            try
+            {
+                var c = engine.Client();
+                var started = DateTime.UtcNow;
+                var rows = await c.BackfillRowsAsync(new[] { "r1", "r2" }, "t1", 7, CancellationToken.None);
+                Assert.Empty(rows);
+                Assert.True((DateTime.UtcNow - started).TotalMilliseconds < 5000);
+                c.Dispose();
+            }
+            finally
+            {
+                SynthigyClient.BackfillPageMillis = prev;
+            }
+        }
+
+        [Fact]
+        public async Task AStuckSecondBatchEndsTheWholeReplayWithinOneBudget()
+        {
+            var engine = BackfillEngine(q =>
+            {
+                if (q["opts"]!["record-xid"]!.GetValue<string>() == "r9")
+                {
+                    Thread.Sleep(60000);
+                    return "{}";
+                }
+                return "{\"result\":[{\"recordXid\":\"" + q["opts"]!["record-xid"]!.GetValue<string>() + "\",\"op\":\"change\",\"attributeXid\":\"A1\",\"value\":\"x\",\"ts\":\"t2\"}]}";
+            });
+            var prev = SynthigyClient.BackfillPageMillis;
+            SynthigyClient.BackfillPageMillis = TimeSpan.FromMilliseconds(300);
+            try
+            {
+                var c = engine.Client();
+                var started = DateTime.UtcNow;
+                var rows = await c.BackfillRowsAsync(new[] { "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9" }, "t1", 7, CancellationToken.None);
+                // batch 1 (r1..r8) answers instantly; r9 sleeps 60s and the whole-replay budget ends it
+                Assert.Equal(8, rows.Count);
+                Assert.True((DateTime.UtcNow - started).TotalMilliseconds < 5000, "one budget for the whole replay, not one per batch");
+                c.Dispose();
+            }
+            finally
+            {
+                SynthigyClient.BackfillPageMillis = prev;
+            }
+        }
+
+        [Fact]
+        public async Task ADropDuringAReplayHoldsWhatFollowsItAndReplaysItsOwnGap()
+        {
+            var release = new SemaphoreSlim(0);
+            var froms = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var engine = BackfillEngine(q =>
+            {
+                var body = q.ToJsonString();
+                froms.Enqueue(body.Contains("t15") ? "t15" : body.Contains("t10") ? "t10" : body);
+                release.Wait(Wait);
+                return "{\"result\":[]}";
+            });
+            var c = engine.Client();
+            var w = c.Watch(new WatchInterest { Records = new[] { "u1" } }, new WatchOptions { Backfill = true });
+            var events = w.Events().GetAsyncEnumerator();
+            engine.NextStream();
+            engine.NextSet();
+            await w.Subscribed.WaitAsync(Wait);
+            WatchEvent Update(string x, string ts) => new WatchEvent { Type = "record/update", Record = x, Ts = ts };
+            w.PushEvent(Update("a", "t10"));
+            Assert.Equal("a", (await Next(events)).Record);
+            w.BeginResume();
+            w.PushSentinel(new WatchEvent { Type = "connection/resumed" });
+            w.PushEvent(Update("b", "t15"));
+            w.BeginResume();
+            w.PushEvent(Update("c", "t20"));
+            w.PushSentinel(new WatchEvent { Type = "connection/resumed" });
+            release.Release();
+            Assert.Equal("connection/resumed", (await Next(events)).Type);
+            Assert.Equal("b", (await Next(events)).Record);
+            await Task.Delay(200);
+            release.Release();
+            Assert.Equal("connection/resumed", (await Next(events)).Type);
+            Assert.Equal("c", (await Next(events)).Record);
+            Assert.Equal(new[] { "t10", "t15" }, froms.ToArray());
+            w.Dispose();
+            c.Dispose();
+        }
+
+        [Fact]
+        public async Task ASlowReplayDropsTheOldestHeldEventsPastTheLimit()
+        {
+            var release = new ManualResetEventSlim(false);
+            var engine = BackfillEngine(_ =>
+            {
+                release.Wait(Wait);
+                return "{\"result\":[]}";
+            });
+            var prev = WatchHandle.HeldLimit;
+            WatchHandle.HeldLimit = 5;
+            try
+            {
+                var c = engine.Client();
+                var w = c.Watch(new WatchInterest { Records = new[] { "r1", "r2", "r3", "r4", "r5", "r6", "r7" } }, new WatchOptions { Backfill = true, BackfillLimit = 7 });
+                var events = w.Events().GetAsyncEnumerator();
+                var pipe = engine.NextStream();
+                engine.NextSet();
+                await w.Subscribed.WaitAsync(Wait);
+                pipe.Event("{\"type\":\"record/update\",\"record-xid\":\"r1\",\"after\":{},\"ts\":\"t1\"}");
+                Assert.Equal("t1", (await Next(events)).Ts);
+                pipe.End();
+                var next = engine.NextStream();
+                engine.NextSet();
+                for (var i = 1; i <= 7; i++)
+                    next.Event("{\"type\":\"record/update\",\"record-xid\":\"r" + i + "\",\"after\":{},\"ts\":\"t" + (10 + i) + "\"}");
+                await Task.Delay(300);
+                release.Set();
+                var resumed = await Next(events);
+                Assert.Equal(("connection/resumed", 2), (resumed.Type, resumed.HeldDropped));
+                Assert.Equal("r3", (await Next(events)).Record);
+                Assert.Equal("r4", (await Next(events)).Record);
+                Assert.Equal("r5", (await Next(events)).Record);
+                Assert.Equal("r6", (await Next(events)).Record);
+                Assert.Equal("r7", (await Next(events)).Record);
+                w.Dispose();
+                c.Dispose();
+            }
+            finally
+            {
+                WatchHandle.HeldLimit = prev;
+            }
+        }
+
+        [Fact]
+        public async Task AHeldSentinelSurvivesTheLimit()
+        {
+            var started = new ManualResetEventSlim(false);
+            var release = new ManualResetEventSlim(false);
+            var engine = BackfillEngine(_ =>
+            {
+                started.Set();
+                release.Wait(Wait);
+                return "{\"result\":[]}";
+            });
+            var prev = WatchHandle.HeldLimit;
+            WatchHandle.HeldLimit = 5;
+            try
+            {
+                var c = engine.Client();
+                var w = c.Watch(new WatchInterest { Records = new[] { "r1", "r2", "r3", "r4", "r5", "r6", "r7" } }, new WatchOptions { Backfill = true, BackfillLimit = 7 });
+                var events = w.Events().GetAsyncEnumerator();
+                var pipe = engine.NextStream();
+                engine.NextSet();
+                await w.Subscribed.WaitAsync(Wait);
+                pipe.Event("{\"type\":\"record/update\",\"record-xid\":\"r1\",\"after\":{},\"ts\":\"t1\"}");
+                Assert.Equal("t1", (await Next(events)).Ts);
+                pipe.End();
+                var next = engine.NextStream();
+                engine.NextSet();
+                Assert.True(started.Wait(Wait));
+                w.PushSentinel(new WatchEvent { Type = "records/unreadable", Sid = "sa", Code = "RECORD_NOT_READABLE", Records = new List<string> { "r1" } });
+                for (var i = 1; i <= 7; i++)
+                    next.Event("{\"type\":\"record/update\",\"record-xid\":\"r" + i + "\",\"after\":{},\"ts\":\"t" + (10 + i) + "\"}");
+                await Task.Delay(300);
+                release.Set();
+                Assert.Equal("connection/resumed", (await Next(events)).Type);
+                Assert.Equal("records/unreadable", (await Next(events)).Type);
+                Assert.Equal("r4", (await Next(events)).Record);
+                Assert.Equal("r5", (await Next(events)).Record);
+                Assert.Equal("r6", (await Next(events)).Record);
+                Assert.Equal("r7", (await Next(events)).Record);
+                w.Dispose();
+                c.Dispose();
+            }
+            finally
+            {
+                WatchHandle.HeldLimit = prev;
+            }
+        }
+
+        [Fact]
+        public async Task SessionEndedIsNeverParkedBehindAReplay()
+        {
+            var started = new ManualResetEventSlim(false);
+            var release = new ManualResetEventSlim(false);
+            var engine = BackfillEngine(_ =>
+            {
+                started.Set();
+                release.Wait(Wait);
+                return "{\"result\":[]}";
+            });
+            var (_, w, events, pipe) = await Backfilling(engine, new WatchInterest { Records = new[] { "r1" }, ActingSession = "sa" });
+            pipe.End();
+            var next = engine.NextStream();
+            engine.NextSet();
+            Assert.True(started.Wait(Wait));
+            next.Event("{\"type\":\"session/ended\",\"sid\":\"sa\"}");
+            await Task.Delay(300);
+            release.Set();
+            Assert.Equal("session/ended", (await Next(events)).Type);
+            Assert.False(await events.MoveNextAsync().AsTask().WaitAsync(Wait));
+            w.Dispose();
+        }
+
+        [Fact]
+        public async Task SessionEndedComesAfterTheSentinelsHeldBehindAReplay()
+        {
+            var started = new ManualResetEventSlim(false);
+            var release = new ManualResetEventSlim(false);
+            var engine = BackfillEngine(_ =>
+            {
+                started.Set();
+                release.Wait(Wait);
+                return "{\"result\":[]}";
+            });
+            var (_, w, events, pipe) = await Backfilling(engine, new WatchInterest { Records = new[] { "r1" }, ActingSession = "sa" });
+            pipe.End();
+            var next = engine.NextStream();
+            engine.NextSet();
+            Assert.True(started.Wait(Wait));
+            w.PushSentinel(new WatchEvent { Type = "records/unreadable" });
+            next.Event("{\"type\":\"session/ended\",\"sid\":\"sa\"}");
+            await Task.Delay(300);
+            release.Set();
+            Assert.Equal("records/unreadable", (await Next(events)).Type);
+            Assert.Equal("session/ended", (await Next(events)).Type);
+            Assert.False(await events.MoveNextAsync().AsTask().WaitAsync(Wait));
+            w.Dispose();
+        }
+
+        [Fact]
         public async Task AFailedReplayStillDeliversResumedAndTheHeldEvents()
         {
             var engine = BackfillEngine(_ => throw new InvalidOperationException("history down"));
@@ -468,7 +742,7 @@ namespace Synthigy.Tests
             var rows = new[]
             {
                 "{\"recordXid\":\"r1\",\"op\":\"change\",\"attributeXid\":\"A1\",\"value\":\"x\",\"ts\":\"t2\",\"actorXid\":\"u1\"}",
-                "{\"recordXid\":\"r1\",\"op\":\"change\",\"attributeXid\":\"A2\",\"value\":2,\"ts\":\"t3\"}",
+                "{\"recordXid\":\"r1\",\"op\":\"change\",\"attributeXid\":\"A2\",\"value\":2,\"ts\":\"t3\",\"actor\":\"u1\"}",
                 "{\"record-xid\":\"r1\",\"op\":\"delete\",\"attribute-xid\":\"__delete__\",\"ts\":\"t4\"}",
                 "{\"recordXid\":\"r1\",\"op\":\"change\",\"attributeXid\":\"A1\",\"value\":\"seen\",\"ts\":\"t1\"}",
                 "{\"recordXid\":\"other\",\"op\":\"change\",\"attributeXid\":\"A1\",\"value\":\"y\",\"ts\":\"t5\"}",

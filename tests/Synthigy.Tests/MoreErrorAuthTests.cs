@@ -30,6 +30,7 @@ namespace Synthigy.Tests
         [InlineData("FILES_MIGRATING", "internal", true)]
         [InlineData("NO_TOKEN", "auth", false)]
         [InlineData("NOT_CONNECTED", "validation", false)]
+        [InlineData("UNKNOWN_GRANTEE", "validation", false)]
         [InlineData("SOMETHING_NEW", "internal", false)]
         public void CodesHaveTheirCategory(string code, string category, bool retryable)
         {
@@ -172,6 +173,26 @@ namespace Synthigy.Tests
             }));
             Assert.Equal("t1", await io.GetTokenAsync("a", CancellationToken.None));
             Assert.Equal("t2", await io.GetTokenAsync("a", CancellationToken.None));
+        }
+
+        [Fact]
+        public async Task ConcurrentSupervisedAsksShareOneTokenRequest()
+        {
+            var pipe = new AnonymousPipe();
+            var asks = 0;
+            var io = new SupervisedIO(pipe.Reader, new LineTap(new System.IO.StringWriter(), line =>
+            {
+                Interlocked.Increment(ref asks);
+                var id = JsonNode.Parse(line)!["id"];
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(100);
+                    pipe.Write("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":{\"token\":\"t\",\"expires_in\":3600}}");
+                });
+            }));
+            var tokens = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => io.GetTokenAsync("a", CancellationToken.None)));
+            Assert.All(tokens, t => Assert.Equal("t", t));
+            Assert.Equal(1, Volatile.Read(ref asks));
         }
 
         [Fact]

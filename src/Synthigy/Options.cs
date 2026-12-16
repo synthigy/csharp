@@ -38,8 +38,8 @@ namespace Synthigy
     /// <summary>Per-call settings; options that don't apply to a call are ignored.</summary>
     public sealed class CallOptions
     {
-        /// <summary>The user xid the call runs as (a trusted client acting for a user).</summary>
-        public string? ActingAs { get; set; }
+        /// <summary>The session id whose user the call runs as.</summary>
+        public string? ActingSession { get; set; }
 
         public string? KeyFormat { get; set; }
 
@@ -49,11 +49,17 @@ namespace Synthigy
         /// <summary>Makes sync and stack answer the written records instead of {count}.</summary>
         public bool Returning { get; set; }
 
+        /// <summary>Keyed exec: throw the first failed slot instead of returning it as a value.</summary>
+        public bool ThrowOnError { get; set; }
+
         /// <summary>The verb a bare XSQL body runs as: "search" (default), "get", "slice", "purge" or "claim".</summary>
         public string? WireOp { get; set; }
 
         /// <summary>The root entity of an XSQL query, which a live query needs to know.</summary>
         public string? Entity { get; set; }
+
+        /// <summary>Live queries: the entity operations that re-run the query; default insert.</summary>
+        public System.Collections.Generic.IList<string>? EntityOps { get; set; }
 
         /// <summary>Tree reads answer the flat rows instead of composing them.</summary>
         public bool Raw { get; set; }

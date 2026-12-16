@@ -50,8 +50,9 @@ namespace Synthigy.Tests
             Volatile.Write(ref rows, "[]");
             pipe.Event("{\"type\":\"record/delete\",\"record-xid\":\"m1\",\"txid\":\"tx1\"}");
             Assert.Equal("query/removed", (await Next(events)).Type);
+            Assert.True(SpinWait.SpinUntil(() => q.Handle.Interest.Records.Count == 0, Wait), "the dead row is still watched");
             Volatile.Write(ref rows, "[{\"xid\":\"m1\",\"title\":\"Aliens\"}]");
-            pipe.Event("{\"type\":\"record/insert\",\"record-xid\":\"m1\",\"txid\":\"tx2\"}");
+            pipe.Event("{\"type\":\"entity/touched\",\"entity\":\"movie\",\"operations\":[\"insert\"],\"ts\":\"t2\"}");
             Assert.Equal("query/added", (await Next(events)).Type);
         }
 

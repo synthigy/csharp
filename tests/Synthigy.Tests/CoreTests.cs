@@ -17,10 +17,10 @@ namespace Synthigy.Tests
 
     public class CoreTests
     {
-        static readonly CallOptions Acting = new CallOptions { ActingAs = "user-1", KeyFormat = "camel" };
+        static readonly CallOptions Acting = new CallOptions { ActingSession = "user-1", KeyFormat = "camel" };
 
         [Fact]
-        public async Task EveryVerbForwardsActingAsAndKeyFormat()
+        public async Task EveryVerbForwardsActingSessionAndKeyFormat()
         {
             var stub = new Stub { Fallback = s => Stub.Response(200, Stub.Ok(s.Json!["operations"]![0]!["op"]!.GetValue<string>() switch
             {
@@ -70,7 +70,7 @@ namespace Synthigy.Tests
             {
                 Assert.Equal("http://engine.test/data", r.Url);
                 Assert.Equal("Bearer t0", r.Authorization);
-                Assert.Equal("user-1", r.Json!["acting_as"]!.GetValue<string>());
+                Assert.Equal("user-1", r.Json!["acting_sid"]!.GetValue<string>());
                 Assert.Equal("camel", r.Json!["key_format"]!.GetValue<string>());
             }
         }
@@ -84,7 +84,7 @@ namespace Synthigy.Tests
             await c.SearchAsync("movie", options: new CallOptions { KeyFormat = "snake" });
             Assert.Equal("kebab", stub.Requests[0].Json!["key_format"]!.GetValue<string>());
             Assert.Equal("snake", stub.Requests[1].Json!["key_format"]!.GetValue<string>());
-            Assert.False(stub.Requests[0].Json!.ContainsKey("acting_as"));
+            Assert.False(stub.Requests[0].Json!.ContainsKey("acting_sid"));
         }
 
         [Fact]

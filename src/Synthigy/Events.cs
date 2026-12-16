@@ -16,6 +16,9 @@ namespace Synthigy
         /// <summary>A relation event's [subscribed xid, other xid].</summary>
         public List<string> Data { get; internal set; } = new List<string>();
 
+        /// <summary>The operations an "entity/touched" poke folded; empty when the engine names none.</summary>
+        public List<string> Operations { get; internal set; } = new List<string>();
+
         public string Actor { get; internal set; } = "";
         public string Txid { get; internal set; } = "";
         public string Request { get; internal set; } = "";
@@ -43,6 +46,7 @@ namespace Synthigy
                 Before = raw["before"]?.DeepClone() as JsonObject,
                 After = raw["after"]?.DeepClone() as JsonObject,
                 Data = raw["data"] is JsonArray d ? d.Select(x => (x as JsonValue)?.TryGetValue<string>(out var s) == true ? s : "").ToList() : new List<string>(),
+                Operations = raw["operations"] is JsonArray ops ? ops.Select(x => (x as JsonValue)?.TryGetValue<string>(out var s) == true ? s : "").Where(s => s != "").ToList() : new List<string>(),
                 Actor = Str(raw, "actor"),
                 Txid = Str(raw, "txid"),
                 Request = Str(raw, "request"),
@@ -76,6 +80,15 @@ namespace Synthigy
         public string Relation { get; internal set; } = "";
         public string Reason { get; internal set; } = "";
 
+        /// <summary>The session id on session/ended and records/unreadable sentinels.</summary>
+        public string Sid { get; internal set; } = "";
+
+        /// <summary>The engine's code on session/ended and records/unreadable sentinels.</summary>
+        public string Code { get; internal set; } = "";
+
+        /// <summary>The watched records the engine refused, on records/unreadable.</summary>
+        public List<string> Records { get; internal set; } = new List<string>();
+
         /// <summary>What the refused call threw, a SynthigyException for an engine refusal.</summary>
         public Exception? Error { get; internal set; }
 
@@ -83,6 +96,9 @@ namespace Synthigy
 
         /// <summary>True for a record event replayed from history after a reconnect.</summary>
         public bool FromBackfill { get; internal set; }
+
+        /// <summary>On connection/resumed, how many live events the hold dropped past its cap.</summary>
+        public int HeldDropped { get; internal set; }
 
         internal WatchEvent With(Action<WatchEvent> change)
         {
@@ -135,15 +151,17 @@ namespace Synthigy
     {
         public IReadOnlyCollection<string> Records { get; }
         public IReadOnlyCollection<string>? Operations { get; }
+        public string? ActingSession { get; }
 
-        public Descriptor(IEnumerable<string> records, IEnumerable<string>? operations = null)
+        public Descriptor(IEnumerable<string> records, IEnumerable<string>? operations = null, string? actingSession = null)
         {
+            ActingSession = string.IsNullOrEmpty(actingSession) ? null : actingSession;
             Records = new SortedSet<string>(records, StringComparer.Ordinal);
             if (Records.Count == 0) throw new SynthigyException("records must be a non-empty array of xid strings", "EMPTY_RECORDS");
             Operations = operations == null ? null : new SortedSet<string>(operations, StringComparer.Ordinal);
         }
 
-        internal string Key => Json.Serialize(new Dictionary<string, object?> { ["records"] = Records, ["operations"] = Operations });
+        internal string Key => Json.Serialize(new Dictionary<string, object?> { ["records"] = Records, ["operations"] = Operations, ["acting_sid"] = ActingSession });
     }
 
     /// <summary>What a watch wants: record xids, entity names, relation names ("Entity.label") or relation xids, optionally narrowed by op.</summary>
@@ -154,21 +172,45 @@ namespace Synthigy
         public IReadOnlyList<string> Relations { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> RelationXids { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> Ops { get; set; } = Array.Empty<string>();
+        public IReadOnlyList<string> EntityOps { get; set; } = Array.Empty<string>();
+
+        /// <summary>The session whose user's records Records names; the engine refuses the whole set with RECORD_NOT_READABLE when one is not readable.</summary>
+        public string? ActingSession { get; set; }
+
+        static readonly System.Text.RegularExpressions.Regex NameSeparators = new System.Text.RegularExpressions.Regex(@"[\s_\-.$\[\]{}#]+");
+        static readonly System.Text.RegularExpressions.Regex RelationName = new System.Text.RegularExpressions.Regex(@"^(.*?)\s*(?:->|\.|\s-\s|-)\s*(.+)$");
+
+        /// <summary>An entity name in the engine's form: lowercase, separators as underscores.</summary>
+        internal static string EntityKey(string name) => NameSeparators.Replace(name, "_").ToLowerInvariant();
+
+        /// <summary>"Entity.label" or "Entity -> label" in the engine's "entity.label" form.</summary>
+        internal static string RelationKey(string name)
+        {
+            var m = RelationName.Match(name.Trim());
+            if (!m.Success || m.Groups[1].Value == "") return name;
+            return EntityKey(m.Groups[1].Value) + "." + EntityKey(m.Groups[2].Value);
+        }
 
         internal WatchInterest Normalized()
         {
             var n = new WatchInterest
             {
                 Records = Records.Distinct().ToList(),
-                Entities = Entities.Distinct().ToList(),
-                Relations = Relations.Distinct().ToList(),
+                Entities = Entities.Select(EntityKey).Distinct().ToList(),
+                Relations = Relations.Select(RelationKey).Distinct().ToList(),
                 RelationXids = RelationXids.Distinct().ToList(),
                 Ops = Ops.Distinct().ToList(),
+                EntityOps = EntityOps.Distinct().ToList(),
+                ActingSession = string.IsNullOrEmpty(ActingSession) ? null : ActingSession,
             };
-            if (n.Records.Count == 0 && n.Entities.Count == 0 && n.Relations.Count == 0 && n.RelationXids.Count == 0)
+            if (n.Records.Count == 0 && n.Entities.Count == 0 && n.Relations.Count == 0 && n.RelationXids.Count == 0 && n.ActingSession == null)
                 throw new SynthigyException("watch requires at least one of: Records, Entities, Relations, RelationXids", "EMPTY_INTEREST");
             return n;
         }
+
+        bool PokeOpMatch(List<string> got) =>
+            EntityOps.Count == 0 || got.Count == 0
+            || got.Any(g => EntityOps.Any(w => w == g || (w == "change" && (g == "insert" || g == "update"))));
 
         internal bool Matches(Event env)
         {
@@ -182,7 +224,7 @@ namespace Synthigy
                 case "relation/unlink":
                     return env.Data.Count >= 2 && Has(Records, env.Data[0]) && OpMatch(env.Type);
                 case "entity/touched":
-                    return Has(Entities, Event.Str(env.Raw, "entity"));
+                    return Has(Entities, Event.Str(env.Raw, "entity")) && PokeOpMatch(env.Operations);
                 case "relation/touched":
                     return Has(Relations, Event.Str(env.Raw, "relation"));
                 default:

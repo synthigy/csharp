@@ -14,14 +14,14 @@ namespace Synthigy
 
         /// <summary>A live search result: query/added, query/changed and query/removed events as the rows change.</summary>
         public Task<QueryWatch> WatchQueryAsync(string entity, Args? args = null, Selection? selection = null, CallOptions? options = null, CancellationToken ct = default) =>
-            QueryWatch.OpenAsync(this, entity, t => SearchAsync(entity, args, selection, options, t), ct);
+            QueryWatch.OpenAsync(this, entity, t => SearchAsync(entity, args, selection, options, t), options?.ActingSession, options?.EntityOps, ct);
 
         /// <summary>A live XSQL result; CallOptions.Entity names the root entity.</summary>
         public Task<QueryWatch> WatchQueryXsqlAsync(string xsql, IDictionary<string, object?>? parameters = null, CallOptions? options = null, CancellationToken ct = default)
         {
             if (string.IsNullOrEmpty(options?.Entity))
                 throw new SynthigyException("WatchQueryXsqlAsync requires CallOptions.Entity (the root entity)", "INVALID_INTEREST");
-            return QueryWatch.OpenAsync(this, options!.Entity!, t => QueryRecordsAsync(xsql, parameters, options, t), ct);
+            return QueryWatch.OpenAsync(this, options!.Entity!, t => QueryRecordsAsync(xsql, parameters, options, t), options!.ActingSession, options.EntityOps, ct);
         }
 
         /// <summary>A live SQL template result, re-run when the named entities (or the given records) change.</summary>
@@ -31,7 +31,7 @@ namespace Synthigy
             if (names.Count == 0)
                 throw new SynthigyException("WatchSqlTemplateAsync requires entities: the entity names the SQL reads from", "INVALID_INTEREST");
             var value = await SqlTemplateAsync(template, parameters, options, ct).ConfigureAwait(false);
-            var w = Watch(new WatchInterest { Entities = names, Records = records?.ToList() ?? new List<string>() });
+            var w = Watch(new WatchInterest { Entities = names, Records = records?.ToList() ?? new List<string>(), ActingSession = options?.ActingSession });
             var stw = new SqlTemplateWatch(w, value, t => SqlTemplateAsync(template, parameters, options, t));
             try
             {
@@ -56,8 +56,23 @@ namespace Synthigy
         internal readonly CancellationTokenSource Life = new CancellationTokenSource();
         readonly Channel<WatchEvent> trigger = Channel.CreateBounded<WatchEvent>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
         int disposed;
+        volatile bool ended;
+        static readonly WatchEvent Refetch = new WatchEvent();
 
         internal LiveWatch(WatchHandle handle) => Handle = handle;
+
+        /// <summary>True once the query was disposed or its watch ended; a closed query never reads again.</summary>
+        public bool IsClosed => ended || Volatile.Read(ref disposed) == 1;
+
+        internal void Schedule() => trigger.Writer.TryWrite(Refetch);
+
+        void End()
+        {
+            ended = true;
+            Life.Cancel();
+            Handle.Dispose();
+            Buffer.CloseAfterDrain();
+        }
 
         /// <summary>The change events and sentinels; ends when the watch is disposed.</summary>
         public IAsyncEnumerable<WatchEvent> Events(CancellationToken ct = default) => Buffer.ReadAllAsync(ct);
@@ -81,13 +96,16 @@ namespace Synthigy
                     else
                     {
                         Buffer.Push(ev);
-                        if (ev.Type == "connection/resumed") trigger.Writer.TryWrite(ev);
+                        if (ev.Type == "connection/resumed" || ev.Type == "records/unreadable") trigger.Writer.TryWrite(ev);
+                        if (ev.Type == "session/ended") break;
                     }
                 }
             }
             catch (OperationCanceledException)
             {
+                return;
             }
+            End();
         }
 
         async Task RefreshLoopAsync()
@@ -114,7 +132,7 @@ namespace Synthigy
                             break;
                         }
                     }
-                    await RefreshAsync(ev).ConfigureAwait(false);
+                    await RefreshAsync(ev == Refetch ? null : ev).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
@@ -170,15 +188,21 @@ namespace Synthigy
 
         public List<T> InitialAs<T>() => Json.Decode<List<T>>(new JsonArray(Initial.Select(r => (JsonNode)r.DeepClone()).ToArray())) ?? new List<T>();
 
-        internal static async Task<QueryWatch> OpenAsync(SynthigyClient client, string entity, Func<CancellationToken, Task<List<JsonObject>>> run, CancellationToken ct)
+        internal static async Task<QueryWatch> OpenAsync(SynthigyClient client, string entity, Func<CancellationToken, Task<List<JsonObject>>> run, string? actingSession, IList<string>? entityOps, CancellationToken ct)
         {
             var mux = client.Multiplexer();
             await mux.Resolver.EnsureLoadedAsync(ct).ConfigureAwait(false);
             var relXids = mux.Resolver.RelationsOf(entity);
             var rows = await run(ct).ConfigureAwait(false);
-            var interest = new WatchInterest { Records = AllXids(rows), RelationXids = relXids };
-            if (interest.Records.Count == 0 && interest.RelationXids.Count == 0)
-                interest.Entities = new List<string> { SchemaResolver.Kebab(entity) };
+            var interest = new WatchInterest
+            {
+                Records = AllXids(rows),
+                RelationXids = relXids,
+                Entities = actingSession == null ? new List<string> { entity } : new List<string>(),
+                EntityOps = actingSession != null ? new List<string>()
+                    : entityOps is { Count: > 0 } ? entityOps.ToList() : new List<string> { "insert" },
+                ActingSession = actingSession,
+            };
             var qw = new QueryWatch(client.Watch(interest), run, relXids, rows);
             try
             {
@@ -237,10 +261,10 @@ namespace Synthigy
             }
             foreach (var id in prev.Keys.Where(id => !next.ContainsKey(id)))
                 Buffer.Push(Provenance(new WatchEvent { Type = "query/removed", Record = id }, trigger));
-            var rowXids = AllXids(rows);
-            var entities = rowXids.Count == 0 && relationXids.Count == 0 ? Handle.Interest.Entities : Array.Empty<string>();
-            if (rowXids.Count > 0 || relationXids.Count > 0 || entities.Count > 0)
-                Handle.SetInterest(new WatchInterest { Records = rowXids, RelationXids = relationXids, Entities = entities });
+            var nextRecords = AllXids(rows);
+            var grew = !new HashSet<string>(Handle.Interest.Records).IsSupersetOf(nextRecords);
+            Handle.SetInterestInternal(new WatchInterest { Records = nextRecords, RelationXids = relationXids, Entities = Handle.Interest.Entities, EntityOps = Handle.Interest.EntityOps, ActingSession = Handle.Interest.ActingSession },
+                grew ? Schedule : null);
         }
 
         static Dictionary<string, JsonObject> Index(List<JsonObject> rows)

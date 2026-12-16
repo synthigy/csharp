@@ -201,6 +201,17 @@ namespace Synthigy.Gen
             else
                 ns.Members.Add($"        public Task<List<{typeName}>> {method}Async({pSig}{tail}) =>\n            api.Client.QueryAsync<{typeName}>({srcConst}, {pExpr}, CallOptions.For(options, \"{o.Op}\"), ct);");
 
+            // The same op as a value, for keyed exec — the builder is pure, no client needed.
+            var bSig = hasParams ? $"{paramsType} parameters" : "";
+            if (isSql)
+                ns.Members.Add($"        public TypedOp<List<{typeName}>> Op{method}({bSig}) =>\n            TypedOp<{typeName}>.Of(Ops.SqlTemplate({srcConst}, {pExpr}));");
+            else if (o.Op == "slice")
+                ns.Members.Add($"        public TypedOp<Dictionary<string, bool>> Op{method}({bSig}) =>\n            TypedOp<object>.Slice(Ops.Query({srcConst}, {pExpr}, \"slice\"));");
+            else if (o.Op == "get")
+                ns.Members.Add($"        public TypedOp<{typeName}> Op{method}({bSig}) =>\n            TypedOp<{typeName}>.One(Ops.Query({srcConst}, {pExpr}, \"get\"));");
+            else
+                ns.Members.Add($"        public TypedOp<List<{typeName}>> Op{method}({bSig}) =>\n            TypedOp<{typeName}>.Of(Ops.Query({srcConst}, {pExpr}, {Lit(o.Op)}));");
+
             var (on, entities) = WatchInfo(o.Watch);
             if (on)
             {
@@ -283,7 +294,7 @@ namespace Synthigy.Gen
             }
             types.Append($"    /// <summary>Each member's result; a failed member carries its error in the matching Error property and leaves the others intact.</summary>\n");
             types.Append($"    public sealed class {B}Batch\n    {{\n{string.Join("\n", fields)}\n    }}\n");
-            var method = $"\n        /// <summary>Runs {string.Join(" + ", b.Members)} as one request.</summary>\n" +
+            var method = $"\n        /// <summary>Runs {string.Join(" + ", b.Members)} as one request. Deprecated: prefer the Op* builders + keyed ExecAsync.</summary>\n" +
                 $"        public async Task<{B}Batch> {B}Async({pSig}CallOptions? options = null, CancellationToken ct = default)\n        {{\n{pInit}\n" +
                 $"            var rs = await Client.ExecAsync(new[]\n            {{\n{string.Join("\n", calls)}\n            }}, options, ct).ConfigureAwait(false);\n" +
                 $"            var result = new {B}Batch();\n{string.Join("\n", decodes)}\n            return result;\n        }}\n";
@@ -324,6 +335,12 @@ namespace Synthigy.Gen
                 sb.Append($"        public Task<WriteResult> SyncManyAsync(IEnumerable<{P}Write> data, {tail}) => api.Client.SyncManyAsync({e}, data.Cast<object>(), options, ct);\n");
                 sb.Append($"\n        public Task<WriteResult> StackManyAsync(IEnumerable<{P}Write> data, {tail}) => api.Client.StackManyAsync({e}, data.Cast<object>(), options, ct);\n");
                 sb.Append($"\n        public Task<bool> DeleteAsync(string xid, {tail}) =>\n            api.Client.DeleteAsync({e}, new Dictionary<string, object?> {{ [\"xid\"] = xid }}, options, ct);\n");
+                sb.Append($"\n        /// <summary>The write as a value, for keyed exec; returning answers the records instead of {{count}}.</summary>\n");
+                sb.Append($"        public TypedOp<JsonNode> OpSync({P}Write data, bool returning) =>\n            TypedOp<JsonNode>.Raw(Ops.Sync({e}, data, returning));\n");
+                sb.Append($"\n        /// <summary>The additive write as a value, for keyed exec.</summary>\n");
+                sb.Append($"        public TypedOp<JsonNode> OpStack({P}Write data, bool returning) =>\n            TypedOp<JsonNode>.Raw(Ops.Stack({e}, data, returning));\n");
+                sb.Append($"\n        /// <summary>The delete as a value, for keyed exec.</summary>\n");
+                sb.Append($"        public TypedOp<JsonNode> OpDelete(string xid) =>\n            TypedOp<JsonNode>.Raw(Ops.Delete({e}, new Dictionary<string, object?> {{ [\"xid\"] = xid }}));\n");
             }
             sb.Append("    }");
             return sb.ToString();

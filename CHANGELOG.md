@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.7.0
+
+### Added
+- `HistoryOptions.Seq` for `History.SinceAsync`: rows after a `seq`. Page history by passing the last row's `seq` (0 to start); the engine ends each
+  page on a whole change, so no row is skipped or repeated. Needs an engine with `seq` on `since`.
+
+### Breaking
+- **Acting is session-only: `ActingAs` is now `ActingSession`, and its value is a session id.** The user is the
+  session's, so no user id is passed. `/data` sends `acting_sid` and `/files` sends `X-Acting-Session`; a
+  `WatchInterest` carries `ActingSession` (the engine checks the session and that it may read the records when the
+  watch subscribes; events then carry no row values, so re-read them with the same `ActingSession`).
+  `NOT_TRUSTED` is gone, and the client setting `trusted` no longer exists: any confidential client may act.
+  New error codes, category `auth`: `SESSION_NOT_FOUND`, `SESSION_INACTIVE`, `SESSION_CLIENT_MISMATCH`,
+  `RECORD_NOT_READABLE`, `USER_TOKEN_FORBIDDEN`, `TARGET_FORBIDDEN`. Needs engine 0.7.0+.
+- **`WhoAmIClient.Trusted` is now `MayAct`.**
+- **No `CreateSessionAsync`.** A session comes from the login (`LoginUser.Sid`); seeding one needs a SUPERUSER
+  client, which belongs in a test or example harness, not the SDK.
+- **`NETWORK_ERROR` is `Retryable` only when the request never left** (refused connection, DNS failure, unreachable
+  host). A reset after the request was sent is not: the write may have run. The client's own `TIMEOUT` is no longer
+  retryable either. The transport exception is the `InnerException`.
+- **Watch entity and relation names are posted and matched in the engine's form** (lowercase, separators as `_`):
+  `"Movie Rating"` is `movie_rating`, `"Movie -> Actors"` is `movie.actors`.
+
+### Added
+- **`CallOptions.EntityOps`** for `WatchQueryAsync` and `WatchQueryXsqlAsync` (default `insert`). `insert, update`
+  also catches a row an update brings into the filter; every update on the entity then re-runs the query.
+- **`IsClosed` on `QueryWatch` and `SqlTemplateWatch`.**
+- **`UNKNOWN_GRANTEE`** (category `validation`): sharing a folder with a user or group that does not exist.
+- **`LoginUser.Sid`**, the login session's id, read from the access token.
+- **An acting watch may hold no records.** `WatchInterest.ActingSession` alone is a valid interest, so `WatchQueryAsync` under a session opens over an empty result.
+
+### Fixed
+- A backfill watch that reconnects again while a replay is still running now replays that second gap too: events from the new connection wait for its `connection/resumed`, and the second replay starts at the last event before the second drop. Before, a live event arriving just ahead of the second `connection/resumed` moved the replay start past the gap.
+- An ended acting session can no longer have a finishing backfill slip events in after `session/ended`: the sentinel and the close now happen under one lock.
+- **`connection/resumed` comes after the subscription is posted again**, and only to watches open before the
+  reconnect; events from the new stream are held until then. It used to come first, so a write made the moment the
+  consumer saw it could be lost. A reconnect no longer waits behind a POST stuck on the dropped stream.
+- **One deploy announces `schema/changed` once, on every watch** (and every `WatchSchema`). The engine brackets a
+  deploy with busy and idle notices and may send several deploy notices inside; each used to fire, and only schema
+  watches heard it. A deploy in progress when the stream dropped is announced on reconnect.
+- **A backfill replay carries the provenance and the latest value.** Replayed events read `actor`, `request` and
+  `scope` from the wire keys, from the latest row, and several writes to one attribute in the gap replay as the last
+  one, not the first.
+- **Coalescing keeps a record's lifecycle.** An insert followed by updates stays an insert with the merged `After`;
+  an event after a delete of the same xid queues after it instead of being dropped.
+- **A full buffer drops only live events.** Sentinels and backfill replays no longer count against the buffer size or
+  get evicted by it.
+- **An entity or relation the engine refuses rejects only the watch that names it.** That watch gets
+  `subscription/rejected` and ends (a live query ends with it); the other watches keep running.
+- **A row that enters a live query's window is read once more** after the wider subscription is posted, so a write
+  made right after it appeared is not missed.
+- **A closed live query never reads again**, and a live query ends when its watch does.
+- **`session/ended` is no longer lost during a backfill replay.** A session end that came in while a `WatchOptions { Backfill = true }` replay was running was held, then discarded when the end closed the watch, so the stream finished with no `session/ended` (sid and code). It is now delivered at once and is always the last event; a `connection/resumed` from the replay no longer follows it.
+- **A held sentinel survives the replay cap.** While a `WatchOptions { Backfill = true }` replay runs, the live events it holds are capped at 1000 and the oldest plain event goes first; `session/ended`, `records/unreadable` and `connection/resumed` stay (they used to be dropped with the rest).
+- **A live query narrows to nothing when its result empties.** `WatchQueryAsync` used to keep the old row xids watched after a refresh that returned no rows, so a row that was gone still triggered refetches; it now replaces the interest every refresh, as the JS, Python and Go SDKs do. Inserts are still seen through the entity track.
+- **A live query watches its entity under the engine's name.** `WatchQueryAsync("MovieActor")` posted `movie_actor`; the engine's name is `movieactor`, so the entity track named another (or no) entity.
+- **A `subscription/rejected` during a reconnect is no longer lost.** A fatal stream error, or a re-post refused by name, while live events were held for `connection/resumed` was held with them and never delivered.
+- **`connection/resumed` carries `HeldDropped`**, the number of live events the hold dropped past its cap.
+- **A backfill replay no longer delivers a change twice.** A held live event the `/history` replay already covered (same record and txid, or timestamp) is skipped.
+- **A backfill replay reads up to an hour past the client clock**, so a client clock behind the engine's no longer cuts off the last changes.
+- **A connect timeout (`SocketError.TimedOut`) is a retryable `NETWORK_ERROR`**: the request never left.
+
 ## 0.4.1
 
 ### Added

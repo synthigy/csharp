@@ -66,28 +66,64 @@ namespace Synthigy.LiveTests
         static JsonObject? Find(IEnumerable<JsonObject> rows, string name) => rows.FirstOrDefault(r => Str(r["name"]) == name);
 
         [LiveFact("SYNTHIGY_RLS_TEST_ENDPOINT", "SYNTHIGY_RLS_TEST_CLIENT_ID", "SYNTHIGY_RLS_TEST_CLIENT_SECRET", "SYNTHIGY_RLS_TEST_ALICE", "SYNTHIGY_RLS_TEST_BOB")]
-        public async Task ALiveXsqlListActingAsAUserSeesOnlyHerRows()
+        public async Task ALiveXsqlListActingSessionAUserSeesOnlyHerRows()
         {
-            var alice = new CallOptions { ActingAs = Env("SYNTHIGY_RLS_TEST_ALICE") };
-            var bob = new CallOptions { ActingAs = Env("SYNTHIGY_RLS_TEST_BOB") };
             using var c = Client(Env("SYNTHIGY_RLS_TEST_CLIENT_ID"), Env("SYNTHIGY_RLS_TEST_CLIENT_SECRET"), Env("SYNTHIGY_RLS_TEST_ENDPOINT"));
             using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+            var alice = new CallOptions { ActingSession = await c.SeedSessionAsync(Env("SYNTHIGY_RLS_TEST_ALICE"), cts.Token) };
+            var bob = new CallOptions { ActingSession = await c.SeedSessionAsync(Env("SYNTHIGY_RLS_TEST_BOB"), cts.Token) };
 
-            var plain = await c.QueryRecordsAsync(RlsList, null, alice, cts.Token);
-            var alpha = Find(plain, "Project Alpha");
-            Assert.NotNull(alpha);
-            Assert.Null(Find(plain, "Project Beta"));
-            var beta = Find(await c.QueryRecordsAsync(RlsList, null, bob, cts.Token), "Project Beta");
-            Assert.NotNull(beta);
+            var asAlice = await c.QueryRecordsAsync(RlsList, null, alice, cts.Token);
+            var hiring = Find(asAlice, "Hiring Plan");
+            var mobile = Find(asAlice, "Mobile App");
+            Assert.NotNull(hiring);
+            Assert.NotNull(mobile);
+            var plain = await c.QueryRecordsAsync(RlsList, null, bob, cts.Token);
+            Assert.Equal(new[] { "Mobile App", "Website Relaunch" }, Names(plain));
 
-            using var w = await c.WatchQueryXsqlAsync(RlsList, null, new CallOptions { ActingAs = alice.ActingAs, WireOp = "search", Entity = "project" }, cts.Token);
+            using var w = await c.WatchQueryXsqlAsync(RlsList, null, new CallOptions { ActingSession = bob.ActingSession, WireOp = "search", Entity = "project" }, cts.Token);
             Assert.Equal(Names(plain), Names(w.List()));
 
             var run = "cs-" + Xid.New();
-            await c.SyncAsync("project", new Dictionary<string, object?> { ["xid"] = Str(alpha!["xid"]), ["description"] = "alice " + run }, alice, cts.Token);
-            await c.SyncAsync("project", new Dictionary<string, object?> { ["xid"] = Str(beta!["xid"]), ["description"] = "bob " + run }, bob, cts.Token);
-            await Eventually(() => Str(Find(w.List(), "Project Alpha")?["description"]) == "alice " + run, "alice's change never reached her watch");
+            await c.SyncAsync("project", new Dictionary<string, object?> { ["xid"] = Str(hiring!["xid"]), ["description"] = "alice " + run }, alice, cts.Token);
+            await c.SyncAsync("project", new Dictionary<string, object?> { ["xid"] = Str(mobile!["xid"]), ["description"] = "bob " + run }, bob, cts.Token);
+            await Eventually(() => Str(Find(w.List(), "Mobile App")?["description"]) == "bob " + run, "bob's change never reached his watch");
             Assert.Equal(Names(plain), Names(w.List()));
+        }
+
+        [LiveFact("SYNTHIGY_RLS_TEST_ENDPOINT", "SYNTHIGY_RLS_TEST_CLIENT_ID", "SYNTHIGY_RLS_TEST_CLIENT_SECRET", "SYNTHIGY_RLS_TEST_OTHER_ID", "SYNTHIGY_RLS_TEST_OTHER_SECRET", "SYNTHIGY_RLS_TEST_ALICE", "SYNTHIGY_RLS_TEST_BOB")]
+        public async Task ASessionStreamIsSignalOnlyRefusesUnreadableRecordsAndBelongsToItsClient()
+        {
+            using var c = Client(Env("SYNTHIGY_RLS_TEST_CLIENT_ID"), Env("SYNTHIGY_RLS_TEST_CLIENT_SECRET"), Env("SYNTHIGY_RLS_TEST_ENDPOINT"));
+            var sid = await c.SeedSessionAsync(Env("SYNTHIGY_RLS_TEST_BOB"));
+            var projects = await c.QueryRecordsAsync(RlsList);
+            var mobile = Str(Find(projects, "Mobile App")!["xid"]);
+            var hiring = Str(Find(projects, "Hiring Plan")!["xid"]);
+
+            using (var bad = c.Watch(new WatchInterest { Records = new[] { hiring }, ActingSession = sid }))
+            {
+                var seen = new List<WatchEvent>();
+                _ = Task.Run(async () => { await foreach (var e in bad.Events()) lock (seen) seen.Add(e); });
+                await Eventually(() => { lock (seen) return seen.Any(e => e.Type == "records/unreadable"); }, "no unreadable sentinel");
+                WatchEvent dropped; lock (seen) dropped = seen.First(e => e.Type == "records/unreadable");
+                Assert.Equal("RECORD_NOT_READABLE", dropped.Code);
+                Assert.Equal(new[] { hiring }, dropped.Records);
+            }
+
+            using var w = c.Watch(new WatchInterest { Records = new[] { mobile }, ActingSession = sid });
+            var events = new List<WatchEvent>();
+            _ = Task.Run(async () => { await foreach (var e in w.Events()) lock (events) events.Add(e); });
+            await w.Subscribed;
+            await Task.Delay(1000);
+            await c.StackAsync("project", new Dictionary<string, object?> { ["xid"] = mobile, ["description"] = "poke " + DateTime.UtcNow.Ticks });
+            await Eventually(() => { lock (events) return events.Any(e => e.Record == mobile); }, "the project's change never arrived");
+            WatchEvent got; lock (events) got = events.First(e => e.Record == mobile);
+            Assert.Null(got.Before);
+            Assert.Null(got.After);
+
+            using var other = Client(Env("SYNTHIGY_RLS_TEST_OTHER_ID"), Env("SYNTHIGY_RLS_TEST_OTHER_SECRET"), Env("SYNTHIGY_RLS_TEST_ENDPOINT"));
+            var e2 = await Refused(() => other.WhoamiAsync(new CallOptions { ActingSession = sid }));
+            Assert.Equal("SESSION_CLIENT_MISMATCH", e2.Code);
         }
     }
 }

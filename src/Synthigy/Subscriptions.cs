@@ -14,6 +14,7 @@ namespace Synthigy
         {
             internal Dictionary<string, Descriptor> Data = new Dictionary<string, Descriptor>();
             internal SortedSet<string> Entities = new SortedSet<string>(StringComparer.Ordinal);
+            internal SortedSet<string> EntityOps = new SortedSet<string>(StringComparer.Ordinal);
             internal SortedSet<string> Relations = new SortedSet<string>(StringComparer.Ordinal);
             internal SortedSet<string> Models = new SortedSet<string>(StringComparer.Ordinal);
 
@@ -21,6 +22,7 @@ namespace Synthigy
             {
                 Data = new Dictionary<string, Descriptor>();
                 Entities.Clear();
+                EntityOps.Clear();
                 Relations.Clear();
                 Models.Clear();
             }
@@ -32,9 +34,15 @@ namespace Synthigy
                 {
                     var item = new Dictionary<string, object?> { ["type"] = "data", ["records"] = Data[k].Records };
                     if (Data[k].Operations != null) item["operations"] = Data[k].Operations;
+                    if (Data[k].ActingSession != null) item["acting_sid"] = Data[k].ActingSession;
                     items.Add(item);
                 }
-                if (Entities.Count > 0) items.Add(new Dictionary<string, object?> { ["type"] = "entity", ["entities"] = Entities.ToList() });
+                if (Entities.Count > 0)
+                {
+                    var item = new Dictionary<string, object?> { ["type"] = "entity", ["entities"] = Entities.ToList() };
+                    if (EntityOps.Count > 0) item["operations"] = EntityOps.ToList();
+                    items.Add(item);
+                }
                 if (Relations.Count > 0) items.Add(new Dictionary<string, object?> { ["type"] = "relation", ["relations"] = Relations.ToList() });
                 foreach (var t in Models) items.Add(new Dictionary<string, object?> { ["type"] = t });
                 var body = new Dictionary<string, object?> { ["subscriptions"] = items };
@@ -53,7 +61,7 @@ namespace Synthigy
             await PostSubscriptionsAsync(json, ct).ConfigureAwait(false);
         }
 
-        Task PostSubscriptionsAsync(string json, CancellationToken ct) =>
+        Task<string> PostSubscriptionsAsync(string json, CancellationToken ct) =>
             RequestJsonAsync(() => JsonPost(endpoint + "/data/subscription/set", json), "Subscription set", ct);
 
         /// <summary>Adds a record subscription and answers its handle for UnsubscribeAsync.</summary>
@@ -115,18 +123,17 @@ namespace Synthigy
         }
 
         /// <summary>Sends the watch union as the given stream's whole set.</summary>
-        internal Task SetUnionAsync(WatchInterest union, bool wantSchema, string stream, CancellationToken ct)
+        internal async Task<JsonObject> SetUnionAsync(WatchInterest union, IEnumerable<Descriptor> groups, bool wantSchema, string stream, CancellationToken ct)
         {
             var set = new SubscriptionMirror();
-            if (union.Records.Count > 0)
-            {
-                var d = new Descriptor(union.Records, union.Ops.Count > 0 ? union.Ops : null);
+            foreach (var d in groups)
                 set.Data[d.Key] = d;
-            }
             foreach (var e in union.Entities) set.Entities.Add(e);
+            foreach (var o in union.EntityOps) set.EntityOps.Add(o);
             foreach (var r in union.Relations) set.Relations.Add(r);
             if (wantSchema) set.Models.Add("runtime-model");
-            return PostSubscriptionsAsync(Json.Serialize(set.Body(stream)), ct);
+            var raw = await PostSubscriptionsAsync(Json.Serialize(set.Body(stream)), ct).ConfigureAwait(false);
+            return Json.Parse(raw, "subscription set") as JsonObject ?? new JsonObject();
         }
     }
 }

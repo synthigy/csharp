@@ -77,7 +77,7 @@ namespace Synthigy
                 }
                 catch (HttpRequestException e)
                 {
-                    throw new SynthigyException(e.Message, "NETWORK_ERROR");
+                    throw SynthigyException.Transport(e);
                 }
                 using (resp)
                 {

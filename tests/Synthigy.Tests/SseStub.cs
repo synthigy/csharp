@@ -65,6 +65,7 @@ namespace Synthigy.Tests
         public readonly List<string> EventUrls = new List<string>();
         public readonly List<string> StatusUrls = new List<string>();
         public Func<JsonObject, HttpResponseMessage>? OnSubscriptionSet;
+        public Func<JsonObject, CancellationToken, Task<HttpResponseMessage>>? OnSubscriptionSetAsync;
         public Func<JsonObject, string>? OnData;
         public Func<HttpResponseMessage>? OnEvents;
         public string Schema = "{\"entities\":{}}";
@@ -89,11 +90,13 @@ namespace Synthigy.Tests
                 case "/data/subscription/set":
                     var set = (JsonObject)JsonNode.Parse(body)!;
                     SubscriptionSets.Add(set);
+                    if (OnSubscriptionSetAsync != null) return await OnSubscriptionSetAsync(set, ct);
                     return OnSubscriptionSet?.Invoke(set) ?? Stub.Response(200, "{\"ok\":true}");
                 case "/data/subscription/status":
                     lock (StatusUrls) StatusUrls.Add(r.RequestUri!.ToString());
                     return Stub.Response(200, "{\"subscriptions\":[]}");
                 case "/history":
+                    await Task.Yield();
                     return Stub.Response(200, OnHistory!((JsonObject)JsonNode.Parse(body)!));
                 case "/schema":
                     return Stub.Response(200, Schema);

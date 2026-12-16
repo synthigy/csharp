@@ -47,10 +47,10 @@ namespace Synthigy.Tests
             var h = stub.Client().History;
             await h.DiffAsync("m1", "t0", "t1");
             await h.TimelineAsync(new HistoryOptions { GroupBy = ":actor", From = "a", To = "b", Limit = 2 });
-            await h.SinceAsync(new HistoryOptions { Cursor = "c1", Track = "entity" });
+            await h.SinceAsync(new HistoryOptions { Cursor = "c1", Seq = 0, Track = "entity" });
             Assert.Equal("{\"op\":\"diff\",\"opts\":{\"record-xid\":\"m1\",\"from-ts\":\"t0\",\"to-ts\":\"t1\"}}", Body(stub, 0).ToJsonString());
             Assert.Equal("{\"op\":\"timeline\",\"opts\":{\"between\":[\"a\",\"b\"],\"group-by\":\":actor\",\"limit\":2}}", Body(stub, 1).ToJsonString());
-            Assert.Equal("{\"op\":\"since\",\"opts\":{\"cursor\":\"c1\",\"track\":\"entity\"}}", Body(stub, 2).ToJsonString());
+            Assert.Equal("{\"op\":\"since\",\"opts\":{\"cursor\":\"c1\",\"seq\":0,\"track\":\"entity\"}}", Body(stub, 2).ToJsonString());
         }
 
         [Fact]
@@ -172,9 +172,9 @@ namespace Synthigy.Tests
             var stub = new Stub();
             var c = Client(stub, store);
             var q = Query(await c.LoginStartAsync(new LoginStartOptions { RedirectUri = "http://app/cb", ReturnTo = "/home" }));
-            stub.Reply(200, "{\"access_token\":\"at\",\"scope\":\"openid profile\",\"id_token\":\"" + Jwt(new { xid = "u1", sub = "alice", nonce = q["nonce"] }) + "\"}");
+            stub.Reply(200, "{\"access_token\":\"" + Jwt(new { sid = "sid-1" }) + "\",\"scope\":\"openid profile\",\"id_token\":\"" + Jwt(new { xid = "u1", sub = "alice", nonce = q["nonce"] }) + "\"}");
             var r = await c.LoginCompleteAsync("code1", q["state"], "http://app/cb");
-            Assert.Equal(("u1", "alice", "/home", "at"), (r.User.Xid, r.User.Name, r.ReturnTo, r.Tokens["access_token"]!.GetValue<string>()));
+            Assert.Equal(("u1", "sid-1", "alice", "/home"), (r.User.Xid, r.User.Sid, r.User.Name, r.ReturnTo));
             Assert.Equal(new[] { "openid", "profile" }, r.User.Scopes);
             var form = stub.Requests[0].Body;
             Assert.Contains("grant_type=authorization_code", form);
@@ -247,11 +247,11 @@ namespace Synthigy.Tests
         {
             var stub = new Stub { Fallback = _ => Stub.Response(200, Info) };
             var f = stub.Client().Files;
-            var fi = await f.PutAsync("/site/logo.png", Bytes("png"), new FileOptions { ContentType = "image/png", IfMatch = "h0", ActingAs = "u9" });
+            var fi = await f.PutAsync("/site/logo.png", Bytes("png"), new FileOptions { ContentType = "image/png", IfMatch = "h0", ActingSession = "u9" });
             await f.PutAsync("f1", Bytes("png2"));
             await f.PutNewAsync("note.txt", Bytes("hi"));
             Assert.Equal((HttpMethod.Put, "http://engine.test/files?path=%2Fsite%2Flogo.png"), (stub.Requests[0].Method, stub.Requests[0].Url));
-            Assert.Equal(("png", "image/png", "\"h0\"", "u9", "3"), (stub.Requests[0].Body, stub.Requests[0].Headers["Content-Type"], stub.Requests[0].Headers["If-Match"], stub.Requests[0].Headers["X-Acting-As"], stub.Requests[0].Headers["Content-Length"]));
+            Assert.Equal(("png", "image/png", "\"h0\"", "u9", "3"), (stub.Requests[0].Body, stub.Requests[0].Headers["Content-Type"], stub.Requests[0].Headers["If-Match"], stub.Requests[0].Headers["X-Acting-Session"], stub.Requests[0].Headers["Content-Length"]));
             Assert.Equal("http://engine.test/files/f1", stub.Requests[1].Url);
             Assert.Equal((HttpMethod.Post, "http://engine.test/files?name=note.txt"), (stub.Requests[2].Method, stub.Requests[2].Url));
             Assert.Equal(("f1", "image/png", "alice", "/site/", true), (fi.Xid, fi.ContentType, fi.UploadedBy!.Name, fi.Folder!.Path, fi.Public));
@@ -463,11 +463,11 @@ namespace Synthigy.Tests
                 })
                 .Reply(403, "{\"error\":{\"message\":\"no\",\"code\":\"ROW_FORBIDDEN\"}}");
             var f = stub.Client().Files;
-            using (var s = await f.ServeAsync("/site/logo.png", new Dictionary<string, string> { ["range"] = "bytes=1-", ["Cookie"] = "c" }, o: new FileOptions { Inline = true, ActingAs = "u1" }))
+            using (var s = await f.ServeAsync("/site/logo.png", new Dictionary<string, string> { ["range"] = "bytes=1-", ["Cookie"] = "c" }, o: new FileOptions { Inline = true, ActingSession = "u1" }))
             {
                 Assert.Equal((206, "\"abc\"", "inline; filename=logo.png", "ng"), (s.Status, s.Headers["ETag"], s.Headers["Content-Disposition"], new StreamReader(s.Body).ReadToEnd()));
                 Assert.False(s.Headers.ContainsKey("X-Secret"));
-                Assert.Equal(("bytes=1-", "u1"), (stub.Requests[0].Headers["Range"], stub.Requests[0].Headers["X-Acting-As"]));
+                Assert.Equal(("bytes=1-", "u1"), (stub.Requests[0].Headers["Range"], stub.Requests[0].Headers["X-Acting-Session"]));
                 Assert.False(stub.Requests[0].Headers.ContainsKey("Cookie"));
                 Assert.Equal("http://engine.test/files?path=%2Fsite%2Flogo.png&disposition=inline", stub.Requests[0].Url);
             }

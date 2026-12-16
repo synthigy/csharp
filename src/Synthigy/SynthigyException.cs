@@ -48,6 +48,28 @@ namespace Synthigy
             Retryable = known && ErrorCategories.Retryable.Contains(Category);
         }
 
+        SynthigyException(string message, string code, Exception inner) : base(message, inner)
+        {
+            Code = code;
+            Category = ErrorCategories.Codes.TryGetValue(code, out var category) ? category : "internal";
+        }
+
+        /// <summary>A transport failure: NETWORK_ERROR is retryable only when the request never left (refused, DNS, unreachable).</summary>
+        internal static SynthigyException Transport(Exception e)
+        {
+            var beforeSend = false;
+            for (var t = e; t != null; t = t.InnerException)
+                if (t is System.Net.Sockets.SocketException se && (se.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionRefused
+                        || se.SocketErrorCode == System.Net.Sockets.SocketError.HostNotFound || se.SocketErrorCode == System.Net.Sockets.SocketError.TryAgain
+                        || se.SocketErrorCode == System.Net.Sockets.SocketError.NoData || se.SocketErrorCode == System.Net.Sockets.SocketError.HostUnreachable
+                        || se.SocketErrorCode == System.Net.Sockets.SocketError.NetworkUnreachable || se.SocketErrorCode == System.Net.Sockets.SocketError.TimedOut))
+                    beforeSend = true;
+            return new SynthigyException(e.Message, "NETWORK_ERROR", e) { Retryable = beforeSend };
+        }
+
+        /// <summary>The client's own deadline passed; the request may have run, so it is not retryable.</summary>
+        internal static SynthigyException Timeout(Exception e) => new SynthigyException("request timed out", "TIMEOUT", e) { Retryable = false };
+
         public override string ToString() => $"synthigy: {Message} ({Code})";
 
         internal static SynthigyException FromServer(ServerError? se, int status, string? requestId)
@@ -135,7 +157,8 @@ namespace Synthigy
         {
             var d = new Dictionary<string, string>();
             void Add(string category, params string[] codes) { foreach (var c in codes) d[c] = category; }
-            Add("auth", "UNAUTHORIZED", "CLIENT_NOT_FOUND", "CLIENT_INACTIVE", "PUBLIC_CLIENT_FORBIDDEN", "NOT_TRUSTED",
+            Add("auth", "UNAUTHORIZED", "CLIENT_NOT_FOUND", "CLIENT_INACTIVE", "PUBLIC_CLIENT_FORBIDDEN",
+                "SESSION_NOT_FOUND", "SESSION_INACTIVE", "SESSION_CLIENT_MISMATCH", "RECORD_NOT_READABLE", "USER_TOKEN_FORBIDDEN", "TARGET_FORBIDDEN",
                 "USER_NOT_FOUND", "USER_INACTIVE", "PROVISION_FORBIDDEN", "CLAIM_INVALID", "NO_LOGIN_STORE",
                 "LOGIN_NONCE_MISMATCH", "LOGIN_EXCHANGE_FAILED", "INVALID_CLIENT", "INVALID_SCOPE", "INVALID_AUDIENCE",
                 "NO_TOKEN");
@@ -167,6 +190,7 @@ namespace Synthigy
             Add("internal", "DB_UNAVAILABLE");
             Add("rate_limit", "TIMEOUT", "SERVER_BUSY");
             Add("network", "NETWORK_ERROR");
+            Add("validation", "UNKNOWN_GRANTEE");
             return d;
         }
     }
