@@ -465,9 +465,10 @@ namespace Synthigy
         internal void ApplySessions(JsonObject res)
         {
             if (res["sessions"] is not JsonObject sessions) return;
-            foreach (var (sid, verdict) in sessions.ToList())
+            foreach (var kv in sessions.ToList())
             {
-                if (verdict is not JsonObject v) continue;
+                var sid = kv.Key;
+                if (kv.Value is not JsonObject v) continue;
                 var code = Event.Str(v, "code");
                 if (v["records"] is not JsonArray arr) { EndSession(sid, code); continue; }
                 var gone = new HashSet<string>(StringComparer.Ordinal);

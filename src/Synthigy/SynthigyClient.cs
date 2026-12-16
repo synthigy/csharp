@@ -133,11 +133,11 @@ namespace Synthigy
             var results = await ExecAsync(ops, options, ct).ConfigureAwait(false);
             var decoded = new Dictionary<string, object?>();
             var i = 0;
-            foreach (var (alias, v) in keyed)
+            foreach (var kv in keyed)
             {
-                var slot = v is ITypedOp t ? t.Decode(results[i]) : results[i];
+                var slot = kv.Value is ITypedOp t ? t.Decode(results[i]) : results[i];
                 if (options?.ThrowOnError == true && slot is SynthigyException ex) throw ex;
-                decoded[alias] = slot;
+                decoded[kv.Key] = slot;
                 i++;
             }
             return decoded;

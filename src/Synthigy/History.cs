@@ -138,7 +138,7 @@ namespace Synthigy
                 }).ToList();
                 await Task.WhenAny(Task.WhenAll(pages), Task.Delay(remaining, ct)).ConfigureAwait(false);
                 foreach (var p in pages)
-                    if (p.IsCompletedSuccessfully && p.Result is JsonArray a) rows.AddRange(a.OfType<JsonObject>());
+                    if (p.Status == TaskStatus.RanToCompletion && p.Result is JsonArray a) rows.AddRange(a.OfType<JsonObject>());
             }
             return rows;
         }
